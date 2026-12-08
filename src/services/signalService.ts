@@ -256,8 +256,8 @@ const closeInProfit = async (id: number, price: number): Promise<MessageResponse
     return { message: 'Signal closed in profit' };
 };
 
-// Admin: push an open signal's auto-close time later by `seconds` (counted from now if it already passed).
-// Reads the latest close time from the database first, so quick repeated clicks each add their time.
+// Admin: shift an open signal's auto-close time by `seconds` (positive extends, negative reduces).
+// Reads the latest close time from the database first, so quick repeated changes each apply cleanly.
 const extendCloseTimer = async (id: number, seconds: number): Promise<MessageResponse> => {
     const current = unwrap<{ close_at: string | null }>(await supabase.from('signals')
         .select('close_at').eq('id', id).single());
@@ -267,7 +267,7 @@ const extendCloseTimer = async (id: number, seconds: number): Promise<MessageRes
     const rows = unwrap<{ id: number }[]>(await supabase.from('signals')
         .update({ close_at: newCloseAt }).eq('id', id).eq('status', 'Active').select('id'));
     if (!rows?.length) throw new Error('This signal is already closed.');
-    return { message: 'Close timer extended' };
+    return { message: seconds < 0 ? 'Close timer reduced' : 'Close timer extended' };
 };
 
 // Admin: remove a signal's auto-close time (it then stays open until closed by hand).

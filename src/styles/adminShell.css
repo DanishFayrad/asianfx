@@ -388,6 +388,18 @@
 }
 .asg-extend--solid:hover:not(:disabled) { background: var(--t-accent-strong); }
 
+.asg-extend--select {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.35);
+  font-family: inherit;
+}
+.asg-extend--select:hover:not(:disabled) { background: rgba(239, 68, 68, 0.18); }
+.asg-extend--select option {
+  background: var(--t-surface);
+  color: var(--t-text);
+}
+
 .asg-result {
   display: flex;
   align-items: center;

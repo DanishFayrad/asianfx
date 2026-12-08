@@ -186,6 +186,24 @@ export default function AdminSignals() {
     queryClient.invalidateQueries({ queryKey: ["admin"] });
   };
 
+  /** Shift an open signal's auto-close timer by `deltaSec` (positive adds, negative subtracts). */
+  const adjustCloseTimer = async (sig: Signal, deltaSec: number) => {
+    setExtendingId(sig.id);
+    try {
+      await signalService.extendCloseTimer(sig.id, deltaSec);
+      await fetchAllAdminData();
+      toast.success(
+        deltaSec > 0
+          ? `${sig.symbol}: +${deltaSec} sec added`
+          : `${sig.symbol}: ${deltaSec} sec`,
+      );
+    } catch (e) {
+      toast.error(errorMessage(e, "Failed to update close timer"));
+    } finally {
+      setExtendingId(null);
+    }
+  };
+
   useEffect(() => {
     // 🔒 Security Check: Only Super Admin can access this page
     if (user && !user.is_admin) {
@@ -937,21 +955,30 @@ export default function AdminSignals() {
                           type="button"
                           className="asg-extend asg-extend--solid"
                           disabled={extendingId === sig.id}
-                          onClick={async () => {
-                            setExtendingId(sig.id);
-                            try {
-                              await signalService.extendCloseTimer(sig.id, 30);
-                              await fetchAllAdminData();
-                              toast.success(`${sig.symbol}: +30 sec added`);
-                            } catch (e) {
-                              toast.error(errorMessage(e, "Failed to extend timer"));
-                            } finally {
-                              setExtendingId(null);
-                            }
-                          }}
+                          onClick={() => adjustCloseTimer(sig, 30)}
                         >
                           + 30 sec
                         </button>
+                        <select
+                          className="asg-extend asg-extend--select"
+                          value=""
+                          disabled={extendingId === sig.id}
+                          aria-label={`Reduce close timer for ${sig.symbol}`}
+                          title="Reduce close timer"
+                          onChange={(e) => {
+                            const sec = Number(e.target.value);
+                            if (sec) adjustCloseTimer(sig, sec);
+                          }}
+                        >
+                          <option value="" disabled>
+                            − sec
+                          </option>
+                          {[-10, -20, -30, -40].map((sec) => (
+                            <option key={sec} value={sec}>
+                              {sec} sec
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     )}
 
