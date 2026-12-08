@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { IconDashboard, IconUsers, IconBroadcast, IconTransactions, IconWallet, IconLogout, IconTrend } from './admin/AdminIcons';
 import '../styles/adminSignals.css';
 import '../styles/adminShell.css';
+import { isSignalAdmin } from '@/lib/adminRole';
 import type { Profile } from '@/types';
 
 export type AdminNavKey = 'dashboard' | 'signals' | 'transactions' | 'users' | 'influencers' | 'wallet';
@@ -40,11 +41,13 @@ export const initials = (name = '') =>
  *  - isOpen / onClose: mobile drawer state
  */
 export default function AdminSidebar({ active, user, pendingDeposits = 0, onLogout, isOpen = false, onClose = () => {} }: AdminSidebarProps) {
-    const name = user?.name || 'Administrator';
+    const signalOnly = isSignalAdmin(user);
+    const navItems = signalOnly ? NAV.filter((item) => item.key === 'signals') : NAV;
+    const name = user?.name || (signalOnly ? 'Signal Admin' : 'Administrator');
 
     return (
         <aside className={`asb ${isOpen ? 'asb--open' : ''}`} aria-label="Admin navigation">
-            <Link href="/" className="asb-brand" onClick={onClose} title="Home">
+            <Link href={signalOnly ? '/admin/signals' : '/'} className="asb-brand" onClick={onClose} title={signalOnly ? 'Broadcast Signal' : 'Home'}>
                 <img src="/images/logo-mark.png" alt="" width={32} height={32} />
                 <span>Asian<b>FX</b></span>
                 <em>Admin</em>
@@ -52,7 +55,7 @@ export default function AdminSidebar({ active, user, pendingDeposits = 0, onLogo
 
             <span className="asb-section">Manage</span>
             <nav className="asb-nav">
-                {NAV.map(({ key, href, label, Icon, badge }) => (
+                {navItems.map(({ key, href, label, Icon, badge }) => (
                     <Link
                         key={key}
                         href={href}

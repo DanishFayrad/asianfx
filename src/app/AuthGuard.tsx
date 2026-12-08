@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabaseClient';
 import { authKeys, useCurrentUser } from '@/hooks/useAuth';
 import { trackPresence } from '@/services/realtimeService';
+import { isSignalAdmin } from '@/lib/adminRole';
 
 // ---------------------------------------------------------------------
 // Route access rules — the single place that decides who may see what.
@@ -13,13 +14,14 @@ import { trackPresence } from '@/services/realtimeService';
 //  nobody sees a page they can't use, and nobody gets stuck.)
 // ---------------------------------------------------------------------
 const ADMIN_ROUTES = ['/admin', '/transaction'];        // admins only
+const SIGNAL_ADMIN_ROUTES = ['/admin/signals'];         // limited admin: Broadcast Signal only
 const MEMBER_ROUTES = ['/dashboard', '/wallet'];         // any logged-in user (admins see their own view)
 const GUEST_ONLY_ROUTES = ['/login', '/register'];       // logged-in users are sent to their home
 
 const matches = (path: string | null, prefixes: string[]) => prefixes.some((p) => path === p || path?.startsWith(`${p}/`));
 
-// Both roles land on /dashboard: admins get the admin overview there, users get signals.
-export const homeFor = (_user?: Profile | null) => '/dashboard';
+// Super admins and members land on /dashboard; signal-only admins land on /admin/signals.
+export const homeFor = (user?: Profile | null) => (isSignalAdmin(user) ? '/admin/signals' : '/dashboard');
 
 // Only allow internal paths in ?next= (blocks open-redirects like //evil.com).
 const safeNext = (value: string | null) => (value && value.startsWith('/') && !value.startsWith('//') ? value : null);
@@ -32,6 +34,11 @@ const safeNext = (value: string | null) => (value && value.startsWith('/') && !v
 type Decision = { allow?: true; redirect?: string; wait?: true };
 
 function decide(path: string, user: Profile | null, checked: boolean): Decision {
+    if (isSignalAdmin(user)) {
+        if (matches(path, SIGNAL_ADMIN_ROUTES)) return { allow: true };
+        if (matches(path, [...ADMIN_ROUTES, ...MEMBER_ROUTES])) return { redirect: '/admin/signals' };
+    }
+
     if (matches(path, ADMIN_ROUTES)) {
         if (user?.is_admin) return { allow: true };
         if (user) return { redirect: '/dashboard' };
@@ -46,8 +53,10 @@ function decide(path: string, user: Profile | null, checked: boolean): Decision 
     if (matches(path, GUEST_ONLY_ROUTES)) {
         if (user && checked) {
             const next = safeNext(new URLSearchParams(window.location.search).get('next'));
-            // Don't bounce a normal user into an admin page they asked for before logging in.
-            const nextAllowed = next && (!matches(next, ADMIN_ROUTES) || user.is_admin) && !matches(next, GUEST_ONLY_ROUTES);
+            // Don't bounce a normal user or limited admin into a page they aren't allowed to see.
+            const nextAllowed = next
+                && !matches(next, GUEST_ONLY_ROUTES)
+                && (isSignalAdmin(user) ? matches(next, SIGNAL_ADMIN_ROUTES) : (!matches(next, ADMIN_ROUTES) || user.is_admin));
             return { redirect: nextAllowed ? next : homeFor(user) };
         }
         return { allow: true };

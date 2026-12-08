@@ -24,6 +24,9 @@ export async function POST(request: Request) {
 
     const { data: me } = await service.from('profiles').select('is_admin').eq('id', caller.user.id).single();
     if (!me?.is_admin) return Response.json({ message: 'Admin only.' }, { status: 403 });
+    if (caller.user.app_metadata?.admin_role === 'signals') {
+        return Response.json({ message: 'Super admin only.' }, { status: 403 });
+    }
 
     const { userId, action } = await request.json().catch(() => ({}));
     if (!userId || !ACTIONS.includes(action)) {

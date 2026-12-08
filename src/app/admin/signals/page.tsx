@@ -20,6 +20,7 @@ import { IconTrash } from "@/components/admin/AdminIcons";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import "../../../styles/adminSignals.css";
 import { errorMessage, supabase } from "@/lib/supabaseClient";
+import { isSuperAdmin } from "@/lib/adminRole";
 import type { Signal } from "@/types";
 import { ASSETS as assets, type Asset } from "@/config/assets";
 import AssetBadge, { AssetGlyph as AssetIcon } from "@/components/AssetBadge";
@@ -120,7 +121,7 @@ export default function AdminSignals() {
   const signalsQuery = useSignalsDashboard(user?.id, isAdmin);
   const recentSignals: Signal[] = signalsQuery.data?.active_signals ?? [];
   const signalsLoading = signalsQuery.isPending;
-  const adminStats = useAdminStats(isAdmin).data ?? null;
+  const adminStats = useAdminStats(isSuperAdmin(user)).data ?? null;
   const [liveClientsCount, setLiveClientsCount] = useState(0);
   const [currentTime, setCurrentTime] = useState(new Date());
 

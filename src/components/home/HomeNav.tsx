@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useCurrentUser } from '@/hooks/useAuth';
+import { homeFor } from '@/app/AuthGuard';
 import ThemeToggle from '@/components/ThemeToggle';
 import styles from '@/app/home.module.css';
 
@@ -50,7 +51,7 @@ export default function HomeNav() {
                                         <strong>{firstName}</strong>
                                     </span>
                                 </span>
-                                <Link href="/dashboard" className={styles.btnGold} onClick={close}>
+                                <Link href={homeFor(user)} className={styles.btnGold} onClick={close}>
                                     {user.is_admin ? 'Admin panel' : 'Go to dashboard'}
                                 </Link>
                             </>

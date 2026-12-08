@@ -1,4 +1,4 @@
-import { supabase, unwrap, toError, getSessionUserId } from '@/lib/supabaseClient';
+import { supabase, unwrap, toError } from '@/lib/supabaseClient';
 import type { MessageResponse, Profile } from '@/types';
 
 export interface Credentials {
@@ -21,8 +21,14 @@ export interface RegisterInput {
 }
 
 const getProfile = async (): Promise<Profile> => {
-    const userId = await getSessionUserId();
-    return unwrap<Profile>(await supabase.from('profiles').select('*').eq('id', userId).single());
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) throw toError('Please log in to continue.');
+    const profile = unwrap<Profile>(await supabase.from('profiles').select('*').eq('id', session.user.id).single());
+    const appRole = session.user.app_metadata?.admin_role;
+    return {
+        ...profile,
+        admin_role: profile.is_admin ? (appRole === 'signals' ? 'signals' : 'super') : null,
+    };
 };
 
 const login = async ({ email, password }: Credentials): Promise<LoginResult> => {

@@ -1,5 +1,7 @@
 // Shared data shapes for the app. They mirror the tables and RPC results in supabase/schema.sql.
 
+export type AdminRole = 'super' | 'signals';
+
 export interface Profile {
     id: string;
     user_id: number;
@@ -14,6 +16,8 @@ export interface Profile {
     referral_count: number;
     total_referral_deposits: number;
     is_admin: boolean;
+    /** Set client-side from Supabase auth app_metadata; 'signals' = Broadcast Signal tab only. */
+    admin_role?: AdminRole | null;
     is_active: boolean;
     profile_image: string | null;
     free_signals: number;
