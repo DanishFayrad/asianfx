@@ -20,7 +20,7 @@
 .asb-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 4px 10px 22px;
   font-size: 1.15rem;
   font-weight: 700;
@@ -32,10 +32,12 @@
 
 .asb-brand em {
   margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
   font-style: normal;
-  font-size: 0.62rem;
+  font-size: 0.58rem;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--t-gold);
   border: 1px solid rgba(var(--t-accent-rgb), 0.35);
