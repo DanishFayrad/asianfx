@@ -1,112 +1,55 @@
-import { createClient } from '@supabase/supabase-js';
 import { MAIL_NOT_CONFIGURED, mailConfig, sendBulk } from '@/lib/mailer';
+import { isAdminResponse, requireAdmin } from '@/lib/adminAuth';
 import { getSignalRecipients } from '@/lib/signalRecipients';
+import { drainEmailQueue, emailJobResponse, emailService, enqueueEmail, legacyBulkResponse } from '@/lib/emailQueue';
+import { buildComingSoonEmail } from '@/lib/emailTemplates';
 
-// Admin "coming soon" alert — emails active members that a signal is about to drop.
-// Sent through Amazon SES (env vars in src/lib/mailer.ts).
+// Admin "coming soon" alert. Same audience rules as a signal email.
+// attempt_id makes a retry of the same click continue the saved job.
 
-
-const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-
-const escapeHtml = (s: unknown = '') =>
-    String(s).replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
-
-const buildComingSoonEmail = (opts: {
-    siteUrl: string;
-    symbol?: string;
-    side?: string;
-}) => {
-    const symbol = opts.symbol ? String(opts.symbol).trim().toUpperCase() : '';
-
-    const subject = symbol
-        ? `Signal coming soon: ${symbol}`
-        : 'Signal coming soon — get ready on AsianFX';
-
-    const pairBlock = symbol
-        ? `<div style="background:#0c1018;border:1px solid #232a38;border-radius:12px;padding:18px;margin-bottom:20px">
-      <div style="font-size:22px;font-weight:800">${escapeHtml(symbol)}</div>
-      <div style="color:#d4af37;font-size:14px;margin-top:8px;font-weight:700">⏳ Coming soon</div>
-    </div>`
-        : `<div style="background:#0c1018;border:1px solid #232a38;border-radius:12px;padding:18px;margin-bottom:20px">
-      <div style="font-size:20px;font-weight:800">New signal incoming</div>
-      <div style="color:#d4af37;font-size:14px;margin-top:8px;font-weight:700">⏳ Coming soon — stay ready</div>
-    </div>`;
-
-    const html = `
-<div style="background:#07090e;padding:32px 16px;font-family:Arial,Helvetica,sans-serif;color:#eef1f6">
-  <div style="max-width:480px;margin:0 auto;background:#111620;border:1px solid #3a3115;border-radius:16px;padding:28px">
-    <div style="font-size:20px;font-weight:700;margin-bottom:4px">Asian<span style="color:#d4af37">FX</span></div>
-    <div style="color:#8b95a7;font-size:13px;margin-bottom:24px">Heads up — a trading signal is coming soon</div>
-    ${pairBlock}
-    <p style="color:#c5cbd6;font-size:14px;line-height:1.6;margin:0 0 22px">
-      Open your dashboard and stay ready. Entry, Take Profit and Stop Loss will appear when the signal goes live.
-    </p>
-    <a href="${opts.siteUrl}/dashboard" style="display:inline-block;background:#d4af37;color:#111;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px">Open dashboard</a>
-    <p style="color:#5f6878;font-size:11px;line-height:1.5;margin:28px 0 0">
-      Trading involves substantial risk. Signals are not financial advice. You receive this email because you have an AsianFX account.
-    </p>
-  </div>
-</div>`;
-
-    return { subject, html };
-};
-
-// Big member lists take a few seconds of batch calls — give the function room on Vercel.
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
     if (!mailConfig()) return Response.json({ message: MAIL_NOT_CONFIGURED }, { status: 503 });
-
-    const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
-    if (!token) return Response.json({ message: 'Not authenticated' }, { status: 401 });
+    const admin = await requireAdmin(request);
+    if (isAdminResponse(admin)) return admin;
 
     const body = await request.json().catch(() => ({}));
     const symbol = typeof body.symbol === 'string' ? body.symbol : undefined;
-    const side = typeof body.type === 'string' ? body.type : undefined;
-    // Who gets the email: everyone, only members with an approved deposit, or only those without one.
     const audience = body.audience === 'deposited' || body.audience === 'not_deposited' ? body.audience : 'all';
+    const attempt = typeof body.attempt_id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.attempt_id) ? body.attempt_id : crypto.randomUUID();
 
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    if (!url || !anonKey) return Response.json({ message: 'Supabase is not configured on the server.' }, { status: 503 });
-
-    const supabase = createClient(url, anonKey, {
-        global: { headers: { Authorization: `Bearer ${token}` } },
-        auth: { persistSession: false, autoRefreshToken: false },
-    });
-
-    const { data: { user } } = await supabase.auth.getUser(token);
-    if (!user) return Response.json({ message: 'Not authenticated' }, { status: 401 });
-
-    const { data: me } = await supabase.from('profiles').select('is_admin').eq('id', user.id).single();
-    if (!me?.is_admin) return Response.json({ message: 'Admin only' }, { status: 403 });
-
-    // Same audience rule as signal emails; the deposit check runs in the database.
-    const { recipients: members, error: recipientsError } = await getSignalRecipients(supabase, { target_user_id: null, audience });
+    const { recipients: members, error: recipientsError } = await getSignalRecipients(admin.supabase, { target_user_id: null, audience });
     if (recipientsError) return Response.json({ message: recipientsError }, { status: 500 });
-    const recipients = members.filter((m) => m.email);
-    if (!recipients.length) {
+    if (!members.some((m) => m.email)) {
         const who = audience === 'deposited' ? 'members who deposited' : audience === 'not_deposited' ? 'members without a deposit' : 'members';
-        return Response.json({ sent: 0, failed: 0, message: `No ${who} to email.` }, { status: 400 });
+        return Response.json({ sent: 0, failed: 0, pending: 0, message: `No ${who} to email.` }, { status: 400 });
     }
 
     const siteUrl = (process.env.SITE_URL || 'https://www.asianfxsignals.com').replace(/\/$/, '');
-    const { subject, html } = buildComingSoonEmail({ siteUrl, symbol, side });
+    const { subject, html } = buildComingSoonEmail({ siteUrl, symbol });
+    const idempotencyKey = `coming-${admin.userId}/${attempt}`;
 
-    const valid = recipients.filter((r) => typeof r.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email.trim()));
-    if (!valid.length) {
-        return Response.json({ sent: 0, failed: 0, message: 'No active members with a valid email.' }, { status: 400 });
+    const addressed = members.filter((r) => r.email);
+    const service = emailService();
+    if (!service) return legacyBulkResponse(await sendBulk(addressed.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey }));
+
+    const queued = await enqueueEmail(service, {
+        kind: 'coming_soon',
+        idempotencyKey,
+        subject,
+        html,
+        createdBy: admin.userId,
+        recipients: members,
+    });
+    if (!queued.ok) {
+        if (queued.missing) return legacyBulkResponse(await sendBulk(addressed.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey }));
+        if (queued.error === 'No valid email addresses') {
+            return Response.json({ sent: 0, failed: 0, pending: 0, message: 'No active members with a valid email.' }, { status: 400 });
+        }
+        return Response.json({ message: queued.error }, { status: 500 });
     }
 
-    const { sent, failed, unknown, error: lastError } = await sendBulk(
-        valid.map((r) => ({ email: String(r.email), name: r.name })),
-        { subject, html },
-    );
-
-    if (!sent && (failed || unknown)) {
-        return Response.json({ sent, failed, unknown, message: `Email provider rejected the send: ${lastError}` }, { status: 502 });
-    }
-
-    if (failed || unknown) console.error(`Coming-soon email: ${failed} refused, ${unknown} unconfirmed — ${lastError}`);
-    return Response.json({ sent, failed, unknown });
+    const summary = await drainEmailQueue(service, { jobId: queued.jobId, budgetMs: 45_000 });
+    return emailJobResponse(summary, queued.jobId);
 }

@@ -150,7 +150,9 @@ const notifySignalByEmail = async (signalId: number): Promise<EmailResult> => {
                 body: JSON.stringify({ signal_id: signalId, attempt_id: attemptId }),
             });
             const body = await res.json().catch(() => ({}));
-            return res.ok ? { sent: body.sent || 0, failed: body.failed || 0 } : { error: body.message || 'Email failed' };
+            return res.ok
+                ? { sent: body.sent || 0, failed: body.failed || 0, unknown: body.unknown || 0, pending: body.pending || 0 }
+                : { error: body.message || 'Email failed' };
         } catch (e) {
             lastError = errorMessage(e); // network error — try once more with the same attempt id
         }

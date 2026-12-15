@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
@@ -104,6 +104,7 @@ export default function AdminSignals() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [comingSoonLoading, setComingSoonLoading] = useState(false);
+  const comingSoonLock = useRef(false);
   const [signalAudience, setSignalAudience] = useState<"all" | "deposited" | "not_deposited" | "member">("deposited");
   // "Specific member": the one member who gets this signal (private signal).
   const [targetMember, setTargetMember] = useState<{ id: string; name: string; email: string } | null>(null);
@@ -288,8 +289,15 @@ export default function AdminSignals() {
       const created = await signalService.createSignal(payload);
       if (created.email?.error)
         toast.error(`Signal sent, but email failed: ${created.email.error}`);
-      else if (created.email?.sent)
-        toast.success(signalAudience === "member" ? `Email sent to ${targetMember?.name || targetMember?.email}` : "Email sent to members");
+      else if ((created.email?.sent || 0) > 0 || (created.email?.pending || 0) > 0) {
+        const pending = created.email?.pending ? ` ${created.email.pending} still queued.` : "";
+        const failed = created.email?.failed ? ` ${created.email.failed} rejected.` : "";
+        toast.success(
+          signalAudience === "member"
+            ? `Email accepted for ${targetMember?.name || targetMember?.email}.${pending}${failed}`
+            : `Email accepted for ${created.email?.sent || 0} members.${pending}${failed}`,
+        );
+      }
       else toast.error("Signal sent, but no member is in the chosen audience, so no emails went out.");
       setMessage(
         releaseLabel
@@ -726,7 +734,18 @@ export default function AdminSignals() {
                   className="bsg-mail-send"
                   disabled={comingSoonLoading}
                   onClick={async () => {
+                    if (comingSoonLock.current) return;
+                    comingSoonLock.current = true;
                     setComingSoonLoading(true);
+                    const storageKey = `coming-soon:${mailAudience}:${selectedAsset?.symbol || ""}`;
+                    let attemptId: string | null = null;
+                    try {
+                      attemptId = sessionStorage.getItem(storageKey);
+                    } catch { /* private mode */ }
+                    if (!attemptId) {
+                      attemptId = crypto.randomUUID();
+                      try { sessionStorage.setItem(storageKey, attemptId); } catch { /* ignore */ }
+                    }
                     try {
                       const {
                         data: { session },
@@ -741,23 +760,32 @@ export default function AdminSignals() {
                           symbol: selectedAsset?.symbol,
                           type,
                           audience: mailAudience,
+                          attempt_id: attemptId,
                         }),
                       });
                       const body = await res.json().catch(() => ({}));
+                      if (!body.pending) {
+                        try { sessionStorage.removeItem(storageKey); } catch { /* ignore */ }
+                      }
                       if (!res.ok) {
                         toast.error(body.message || "Coming soon email failed");
                         return;
                       }
-                      if (!body.sent) {
+                      if (!body.sent && !body.pending) {
                         toast.error(
                           body.message || "No active members to email",
                         );
                         return;
                       }
-                      toast.success("Coming soon alert emailed to members");
+                      toast.success(
+                        body.pending
+                          ? `Email accepted for ${body.sent || 0} members. ${body.pending} still queued.`
+                          : `Email accepted for ${body.sent} members`,
+                      );
                     } catch (e) {
                       toast.error(errorMessage(e, "Coming soon email failed"));
                     } finally {
+                      comingSoonLock.current = false;
                       setComingSoonLoading(false);
                     }
                   }}

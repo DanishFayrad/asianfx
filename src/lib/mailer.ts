@@ -128,10 +128,31 @@ const createRateGate = (perSecond: number) => {
     };
 };
 
+// Shared by every batch call in this server instance (signal jobs and the legacy bulk path).
+const batchGate = createRateGate(REQUESTS_PER_SECOND);
+
 const fromHeader = (c: NonNullable<ReturnType<typeof mailConfig>>) =>
     `"${c.from.name.replace(/["\\]/g, '')}" <${c.from.email}>`;
 
-type BatchOutcome =
+/** One Resend batch payload. The same recipients and key must be sent again on a retry. */
+export const buildResendMessages = (
+    config: NonNullable<ReturnType<typeof mailConfig>>,
+    recipients: BulkRecipient[],
+    mail: { subject: string; html: string; replyTo?: string },
+) => {
+    const replyTo = mail.replyTo || process.env.MAIL_REPLY_TO || 'info@asianfxsignals.com';
+    const text = htmlToText(mail.html);
+    return recipients.map((r) => ({
+        from: fromHeader(config),
+        to: [r.email.trim()],
+        reply_to: replyTo,
+        subject: mail.subject,
+        html: mail.html,
+        text,
+    }));
+};
+
+export type BatchOutcome =
     | { kind: 'accepted'; ids: (string | null)[] } // ids line up with the payload; null = no id returned
     | { kind: 'rejected'; error: string }          // permanent — the same payload will always fail
     | { kind: 'duplicate'; error: string }         // this key was already used for a different payload
@@ -140,17 +161,17 @@ type BatchOutcome =
 /**
  * One Resend batch call. Every retry sends the same Idempotency-Key and the same payload,
  * so Resend sends each email at most once even if an earlier try actually went through.
+ * `idempotencyKey` must stay the same when the payload stays the same (max 256 characters).
  */
-const postBatch = async (
+export const postResendBatch = async (
     apiKey: string,
     payload: object[],
     idempotencyKey: string,
-    gate: () => Promise<void>,
 ): Promise<BatchOutcome> => {
     let error = 'Send failed';
     for (let attempt = 1; attempt <= MAX_TRIES; attempt += 1) {
         let retryAfter: number | undefined;
-        await gate();
+        await batchGate();
         try {
             const res = await fetch('https://api.resend.com/emails/batch', {
                 method: 'POST',
@@ -206,22 +227,12 @@ export const sendBulk = async (
     if (!config) return { ...result, failed: recipients.length, error: MAIL_NOT_CONFIGURED };
 
     const replyTo = mail.replyTo || process.env.MAIL_REPLY_TO || 'info@asianfxsignals.com';
-    const text = htmlToText(mail.html);
 
     if (config.host.toLowerCase() === 'smtp.resend.com') {
-        const keyBase = (mail.idempotencyKey || `bulk-${crypto.randomUUID()}`).slice(0, 200);
-        const gate = createRateGate(REQUESTS_PER_SECOND);
-        const emailFor = (r: BulkRecipient) => ({
-            from: fromHeader(config),
-            to: [r.email.trim()],
-            reply_to: replyTo,
-            subject: mail.subject,
-            html: mail.html,
-            text,
-        });
+        const keyBase = (mail.idempotencyKey || `bulk-${crypto.randomUUID()}`).slice(0, 180);
 
         const sendChunk = async (chunk: BulkRecipient[], key: string): Promise<void> => {
-            const outcome = await postBatch(config.pass, chunk.map(emailFor), key, gate);
+            const outcome = await postResendBatch(config.pass, buildResendMessages(config, chunk, mail), key.slice(0, 256));
             if (outcome.kind === 'accepted') {
                 for (const id of outcome.ids) {
                     if (id) {

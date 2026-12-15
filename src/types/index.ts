@@ -72,8 +72,12 @@ export interface Signal {
 }
 
 export interface EmailResult {
+    /** Accepted by the email provider. This is not inbox delivery. */
     sent?: number;
     failed?: number;
+    unknown?: number;
+    /** Saved, not sent yet. The worker finishes these. */
+    pending?: number;
     error?: string;
 }
 

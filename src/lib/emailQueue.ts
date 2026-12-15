@@ -1,0 +1,363 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { buildResendMessages, mailConfig, MAIL_NOT_CONFIGURED, postResendBatch, sendMail, type BulkResult } from '@/lib/mailer';
+import { normalizeRecipients, type CleanRecipient } from '@/lib/emailAddress';
+import { buildFreeCreditEmail } from '@/lib/emailTemplates';
+import { mergeEmailStatus } from '@/lib/resendWebhook';
+
+export type EmailKind = 'signal' | 'coming_soon' | 'free_credit';
+
+export interface EmailSummary {
+    /** Resend accepted these, or a webhook later marked them sent or delivered. */
+    sent: number;
+    failed: number;
+    unknown: number;
+    /** Still queued or claimed. A later worker run sends them. */
+    pending: number;
+    error?: string;
+}
+
+interface EmailJob {
+    id: number;
+    kind: EmailKind;
+    idempotency_key: string;
+    status: string;
+    subject: string;
+    html: string;
+    template_data: { amount?: number } | null;
+}
+
+interface ClaimedRecipient {
+    id: number;
+    email: string;
+    name: string | null;
+    batch_key: string;
+    attempts: number;
+}
+
+type Service = SupabaseClient;
+
+export const emailService = () => {
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !key) return null;
+    return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+};
+
+const missingTable = (error: { code?: string; message?: string } | null) => {
+    if (!error) return false;
+    const msg = error.message || '';
+    return error.code === '42P01'
+        || error.code === 'PGRST205'
+        || error.code === 'PGRST202'
+        || (/email_jobs|email_recipients|claim_email_recipients|record_email_results/i.test(msg)
+            && /does not exist|schema cache|could not find/i.test(msg));
+};
+
+const siteUrl = () => (process.env.SITE_URL || 'https://www.asianfxsignals.com').replace(/\/$/, '');
+
+export async function enqueueEmail(
+    service: Service,
+    input: {
+        kind: EmailKind;
+        idempotencyKey: string;
+        subject: string;
+        html: string;
+        templateData?: Record<string, unknown>;
+        signalId?: number | null;
+        createdBy?: string | null;
+        recipients: { email?: string | null; name?: string | null }[];
+    },
+): Promise<{ ok: true; jobId: number; created: boolean } | { ok: false; missing: boolean; error: string }> {
+    const recipients = normalizeRecipients(input.recipients);
+    if (!recipients.length) return { ok: false, missing: false, error: 'No valid email addresses' };
+
+    const inserted = await service.from('email_jobs').insert({
+        kind: input.kind,
+        idempotency_key: input.idempotencyKey,
+        status: 'queued',
+        subject: input.subject,
+        html: input.html,
+        template_data: input.templateData || {},
+        signal_id: input.signalId || null,
+        created_by: input.createdBy || null,
+    }).select('id').single();
+
+    let jobId = inserted.data?.id as number | undefined;
+    let created = true;
+    if (inserted.error) {
+        if (missingTable(inserted.error)) return { ok: false, missing: true, error: inserted.error.message };
+        if (inserted.error.code !== '23505') return { ok: false, missing: false, error: inserted.error.message };
+        const existing = await service.from('email_jobs').select('id').eq('idempotency_key', input.idempotencyKey).single();
+        if (existing.error || !existing.data) return { ok: false, missing: false, error: existing.error?.message || 'Could not save the email job' };
+        jobId = existing.data.id;
+        created = false;
+    }
+    if (!jobId) return { ok: false, missing: false, error: 'Could not save the email job' };
+
+    const saved = await insertRecipients(service, jobId, recipients);
+    if (!saved.ok) return saved;
+    return { ok: true, jobId, created };
+}
+
+async function insertRecipients(service: Service, jobId: number, recipients: CleanRecipient[]) {
+    for (let i = 0; i < recipients.length; i += 400) {
+        const chunk = recipients.slice(i, i + 400).map((r) => ({ job_id: jobId, email: r.email, name: r.name }));
+        const { error } = await service.from('email_recipients').upsert(chunk, { onConflict: 'job_id,email', ignoreDuplicates: true });
+        if (error) {
+            if (missingTable(error)) return { ok: false as const, missing: true, error: error.message };
+            return { ok: false as const, missing: false, error: error.message };
+        }
+    }
+    return { ok: true as const };
+}
+
+export async function drainEmailQueue(
+    service: Service,
+    opts: { jobId?: number; kind?: EmailKind; budgetMs?: number },
+): Promise<EmailSummary & { missing?: boolean }> {
+    const budgetMs = opts.budgetMs ?? 45_000;
+    const deadline = Date.now() + budgetMs;
+    let query = service.from('email_jobs').select('*').order('id', { ascending: true }).limit(20);
+    if (opts.jobId) query = query.eq('id', opts.jobId);
+    else query = query.in('status', ['queued', 'sending']);
+    if (opts.kind) query = query.eq('kind', opts.kind);
+
+    const { data, error } = await query;
+    if (error) {
+        if (missingTable(error)) return { sent: 0, failed: 0, unknown: 0, pending: 0, missing: true, error: error.message };
+        return { sent: 0, failed: 0, unknown: 0, pending: 0, error: error.message };
+    }
+
+    const jobs = (data || []) as EmailJob[];
+    let lastError: string | undefined;
+    for (const job of jobs) {
+        if (Date.now() >= deadline) break;
+        const outcome = await drainJob(service, job, deadline);
+        if (outcome) lastError = outcome;
+    }
+
+    if (opts.jobId) return { ...(await summarize(service, opts.jobId)), error: lastError };
+    const totals: EmailSummary = { sent: 0, failed: 0, unknown: 0, pending: 0, error: lastError };
+    for (const job of jobs) {
+        const one = await summarize(service, job.id);
+        totals.sent += one.sent;
+        totals.failed += one.failed;
+        totals.unknown += one.unknown;
+        totals.pending += one.pending;
+    }
+    return totals;
+}
+
+async function drainJob(service: Service, job: EmailJob, deadline: number): Promise<string | undefined> {
+    const ready = await ensureRendered(service, job);
+    if (!ready.subject || !ready.html) return 'Email content is missing';
+    await service.from('email_jobs').update({ status: 'sending', updated_at: new Date().toISOString() }).eq('id', job.id).neq('status', 'completed');
+
+    const worker = crypto.randomUUID();
+    let lastError: string | undefined;
+    while (Date.now() < deadline) {
+        const batchKey = `${job.idempotency_key}/b${crypto.randomUUID()}`.slice(0, 200);
+        const { data, error } = await service.rpc('claim_email_recipients', {
+            p_job_id: job.id,
+            p_worker: worker,
+            p_new_key: batchKey,
+            p_limit: 100,
+        });
+        if (error) {
+            if (missingTable(error)) return error.message;
+            return error.message;
+        }
+        const claimed = (Array.isArray(data) ? data : []) as ClaimedRecipient[];
+        if (!claimed.length) break;
+        try {
+            const problem = await sendClaimed(service, ready.subject, ready.html, claimed);
+            if (problem) lastError = problem;
+        } catch (e) {
+            lastError = (e as Error).message || 'Send failed';
+            await record(service, claimed.map((r) => ({ id: r.id, status: 'unknown', error: lastError })));
+            break;
+        }
+    }
+
+    const summary = await summarize(service, job.id);
+    await service.from('email_jobs').update({
+        status: summary.pending === 0 ? 'completed' : 'sending',
+        updated_at: new Date().toISOString(),
+    }).eq('id', job.id);
+    return lastError;
+}
+
+async function ensureRendered(service: Service, job: EmailJob): Promise<EmailJob> {
+    if (job.subject && job.html) return job;
+    if (job.kind !== 'free_credit') return job;
+    const amount = Number(job.template_data?.amount) || 5;
+    const rendered = buildFreeCreditEmail(siteUrl(), amount);
+    await service.from('email_jobs').update({
+        subject: rendered.subject,
+        html: rendered.html,
+        updated_at: new Date().toISOString(),
+    }).eq('id', job.id);
+    return { ...job, subject: rendered.subject, html: rendered.html };
+}
+
+async function sendClaimed(service: Service, subject: string, html: string, rows: ClaimedRecipient[]): Promise<string | undefined> {
+    const groups = new Map<string, ClaimedRecipient[]>();
+    for (const row of rows) {
+        if (!row.batch_key) continue;
+        const list = groups.get(row.batch_key) || [];
+        list.push(row);
+        groups.set(row.batch_key, list);
+    }
+    let lastError: string | undefined;
+    for (const group of groups.values()) {
+        const problem = await sendGroup(service, subject, html, group);
+        if (problem) lastError = problem;
+    }
+    return lastError;
+}
+
+async function sendGroup(service: Service, subject: string, html: string, rows: ClaimedRecipient[]): Promise<string | undefined> {
+    if (!rows.length) return undefined;
+    const key = rows[0].batch_key.slice(0, 256);
+    const config = mailConfig();
+    if (!config) {
+        await record(service, rows.map((r) => ({ id: r.id, status: 'failed', error: MAIL_NOT_CONFIGURED })));
+        return MAIL_NOT_CONFIGURED;
+    }
+
+    if (config.host.toLowerCase() !== 'smtp.resend.com') {
+        const failed: ClaimedRecipient[] = [];
+        const accepted: ClaimedRecipient[] = [];
+        for (const row of rows) {
+            const res = await sendMail({ to: { email: row.email, name: row.name }, subject, html });
+            (res.ok ? accepted : failed).push(row);
+        }
+        if (accepted.length) await record(service, accepted.map((r) => ({ id: r.id, status: 'accepted', error: null })));
+        if (failed.length) await record(service, failed.map((r) => ({ id: r.id, status: 'unknown', error: 'SMTP send failed' })));
+        return failed.length ? 'SMTP send failed' : undefined;
+    }
+
+    const outcome = await postResendBatch(config.pass, buildResendMessages(config, rows, { subject, html }), key);
+    if (outcome.kind === 'accepted') {
+        await record(service, rows.map((row, i) => {
+            const resendId = outcome.ids[i];
+            return resendId
+                ? { id: row.id, status: 'accepted', resend_id: resendId, error: null }
+                : { id: row.id, status: 'unknown', error: 'Resend returned no email id' };
+        }));
+        return outcome.ids.some((id) => !id) ? 'Resend returned no email id' : undefined;
+    }
+    if (outcome.kind === 'rejected' && rows.length > 1) {
+        const mid = Math.ceil(rows.length / 2);
+        const leftKey = `${key}.0`.slice(0, 256);
+        const rightKey = `${key}.1`.slice(0, 256);
+        const left = rows.slice(0, mid).map((r) => ({ ...r, batch_key: leftKey }));
+        const right = rows.slice(mid).map((r) => ({ ...r, batch_key: rightKey }));
+        await retag(service, left.map((r) => r.id), leftKey);
+        await retag(service, right.map((r) => r.id), rightKey);
+        const leftError = await sendGroup(service, subject, html, left);
+        const rightError = await sendGroup(service, subject, html, right);
+        return rightError || leftError;
+    }
+    if (outcome.kind === 'rejected') {
+        await record(service, rows.map((r) => ({ id: r.id, status: 'failed', error: outcome.error })));
+        return outcome.error;
+    }
+    if (outcome.kind === 'duplicate') {
+        await record(service, rows.map((r) => ({ id: r.id, status: 'unknown', error: outcome.error, attempts: 5 })));
+        return outcome.error;
+    }
+    await record(service, rows.map((r) => ({ id: r.id, status: 'unknown', error: outcome.error })));
+    return outcome.error;
+}
+
+async function retag(service: Service, ids: number[], batchKey: string) {
+    const { error } = await service.from('email_recipients').update({
+        batch_key: batchKey,
+        status: 'sending',
+        locked_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+    }).in('id', ids);
+    if (error) throw new Error(error.message);
+}
+
+async function record(service: Service, rows: { id: number; status: string; resend_id?: string | null; error?: string | null; attempts?: number }[]) {
+    const { error } = await service.rpc('record_email_results', { p_rows: rows });
+    if (error) throw new Error(error.message);
+}
+
+async function summarize(service: Service, jobId: number): Promise<EmailSummary> {
+    const statuses = ['queued', 'sending', 'accepted', 'sent', 'delivered', 'bounced', 'complained', 'failed', 'unknown'] as const;
+    const counts = new Map<string, number>();
+    await Promise.all(statuses.map(async (status) => {
+        const { count } = await service.from('email_recipients').select('id', { count: 'exact', head: true }).eq('job_id', jobId).eq('status', status);
+        counts.set(status, count ?? 0);
+    }));
+    const n = (status: string) => counts.get(status) ?? 0;
+    let error: string | undefined;
+    if (n('failed') + n('unknown') > 0) {
+        const { data } = await service.from('email_recipients').select('last_error').eq('job_id', jobId).not('last_error', 'is', null).order('updated_at', { ascending: false }).limit(1).maybeSingle();
+        error = data?.last_error || undefined;
+    }
+    return {
+        sent: n('accepted') + n('sent') + n('delivered'),
+        failed: n('failed') + n('bounced') + n('complained'),
+        unknown: n('unknown'),
+        pending: n('queued') + n('sending'),
+        error,
+    };
+}
+
+export const emailJobResponse = (summary: EmailSummary, jobId: number) => {
+    const body = {
+        sent: summary.sent,
+        failed: summary.failed,
+        unknown: summary.unknown,
+        pending: summary.pending,
+        job_id: jobId,
+        message: undefined as string | undefined,
+    };
+    if (!summary.sent && !summary.pending && (summary.failed || summary.unknown)) {
+        body.message = `Email provider rejected the send: ${summary.error || 'unknown error'}`;
+        return Response.json(body, { status: 502 });
+    }
+    return Response.json(body);
+};
+
+export const legacyBulkResponse = (result: BulkResult) => {
+    if (!result.sent && (result.failed || result.unknown)) {
+        return Response.json({
+            sent: result.sent,
+            failed: result.failed,
+            unknown: result.unknown,
+            pending: 0,
+            message: `Email provider rejected the send: ${result.error || 'unknown error'}`,
+        }, { status: 502 });
+    }
+    return Response.json({ sent: result.sent, failed: result.failed, unknown: result.unknown, pending: 0 });
+};
+
+/** Store a Resend webhook. The same event id is ignored the second time. */
+export const applyResendEvent = async (input: { eventId: string; eventType: string; resendId: string | null; status: string | null }) => {
+    const service = emailService();
+    if (!service) return { ok: false as const, status: 503, message: 'Server is not configured.' };
+    const { error } = await service.from('email_events').insert({
+        event_id: input.eventId,
+        event_type: input.eventType,
+        resend_id: input.resendId,
+    });
+    if (error) {
+        if (error.code === '23505') return { ok: true as const, duplicate: true };
+        if (missingTable(error)) return { ok: false as const, status: 503, message: 'Run supabase/migrate_email_jobs.sql first.' };
+        return { ok: false as const, status: 500, message: error.message };
+    }
+    if (!input.resendId || !input.status) return { ok: true as const, duplicate: false };
+
+    const { data: rows } = await service.from('email_recipients').select('id, status').eq('resend_id', input.resendId);
+    for (const row of rows || []) {
+        const next = mergeEmailStatus(row.status, input.status);
+        if (next === row.status) continue;
+        await service.from('email_recipients').update({ status: next, updated_at: new Date().toISOString() }).eq('id', row.id).eq('status', row.status);
+    }
+    return { ok: true as const, duplicate: false };
+};

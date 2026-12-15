@@ -1,3 +1,4 @@
+import { mapAuthEmailError } from '@/lib/authEmailError';
 import { supabase, unwrap, toError } from '@/lib/supabaseClient';
 import type { MessageResponse, Profile } from '@/types';
 
@@ -65,13 +66,15 @@ const adminLogin = async ({ email: username, password }: Credentials): Promise<L
 
 const register = async ({ name, email, password, phone, country, referral_code }: RegisterInput): Promise<MessageResponse & { signedIn: boolean }> => {
     const cleanEmail = String(email || '').trim().toLowerCase();
-    const data = unwrap(await supabase.auth.signUp({
+    const signedUp = await supabase.auth.signUp({
         email: cleanEmail,
         password,
         options: {
             data: { name, phone, country, referral_code: referral_code?.trim() || null },
         },
-    }));
+    });
+    if (signedUp.error) throw toError(mapAuthEmailError(signedUp.error, 'Registration failed'));
+    const data = signedUp.data;
     // Supabase returns a user with no identities when the email is already registered.
     if (data.user && data.user.identities?.length === 0) {
         throw toError('An account with this email already exists.');
@@ -116,18 +119,14 @@ const verifyOTP = async ({ email, otp }: { email: string; otp: string }): Promis
 const resendOTP = async ({ email }: { email: string }): Promise<MessageResponse> => {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const res = await supabase.auth.resend({ email: cleanEmail, type: 'signup' });
-    if (res.error) {
-        if (/rate_limit/i.test(res.error.code || '') || /security purposes/i.test(res.error.message)) {
-            throw toError('Please wait a moment before requesting another code.');
-        }
-        throw toError(res.error.message || 'Failed to resend code');
-    }
+    if (res.error) throw toError(mapAuthEmailError(res.error, 'Failed to resend code'));
     return { message: 'Verification code resent. Check your inbox.' };
 };
 
 const forgotPassword = async (arg: string | { email: string }): Promise<MessageResponse> => {
     const email = typeof arg === 'string' ? arg : arg.email;
-    unwrap(await supabase.auth.resetPasswordForEmail(String(email || '').trim().toLowerCase()));
+    const reset = await supabase.auth.resetPasswordForEmail(String(email || '').trim().toLowerCase());
+    if (reset.error) throw toError(mapAuthEmailError(reset.error, 'Could not send the reset email'));
     return { message: 'Password reset email sent. Please check your inbox.' };
 };
 
