@@ -102,6 +102,7 @@ export default function AdminSignals() {
     (parseInt(formData.close_seconds, 10) || 0);
 
   const [loading, setLoading] = useState(false);
+  const submitLock = useRef(false);
   const [message, setMessage] = useState("");
   const [comingSoonLoading, setComingSoonLoading] = useState(false);
   const comingSoonLock = useRef(false);
@@ -248,21 +249,26 @@ export default function AdminSignals() {
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitLock.current || loading) return;
+    submitLock.current = true;
     setLoading(true);
     setMessage("");
 
     if (!selectedAsset) {
       setMessage("Please select a trading asset");
+      submitLock.current = false;
       setLoading(false);
       return;
     }
     if (signalAudience === "member" && !targetMember) {
       toast.error("Choose the member who should get this signal");
+      submitLock.current = false;
       setLoading(false);
       return;
     }
     if (closeTotalSec <= 0) {
       toast.error("Please set close timer (minutes and/or seconds)");
+      submitLock.current = false;
       setLoading(false);
       return;
     }
@@ -289,6 +295,8 @@ export default function AdminSignals() {
       const created = await signalService.createSignal(payload);
       if (created.email?.error)
         toast.error(`Signal sent, but email failed: ${created.email.error}`);
+      else if (created.email?.paused)
+        toast.success(`Signal published. Emails paused and queued (${created.email.pending || 0} pending).`);
       else if ((created.email?.sent || 0) > 0 || (created.email?.pending || 0) > 0) {
         const pending = created.email?.pending ? ` ${created.email.pending} still queued.` : "";
         const failed = created.email?.failed ? ` ${created.email.failed} rejected.` : "";
@@ -323,6 +331,7 @@ export default function AdminSignals() {
       console.error("Error creating signal:", error);
       setMessage(errorMessage(error, "Error posting signal"));
     } finally {
+      submitLock.current = false;
       setLoading(false);
     }
   };
@@ -778,9 +787,11 @@ export default function AdminSignals() {
                         return;
                       }
                       toast.success(
-                        body.pending
-                          ? `Email accepted for ${body.sent || 0} members. ${body.pending} still queued.`
-                          : `Email accepted for ${body.sent} members`,
+                        body.paused
+                          ? `Coming-soon emails paused and queued (${body.pending || 0} pending).`
+                          : body.pending
+                            ? `Email accepted for ${body.sent || 0} members. ${body.pending} still queued.`
+                            : `Email accepted for ${body.sent} members`,
                       );
                     } catch (e) {
                       toast.error(errorMessage(e, "Coming soon email failed"));

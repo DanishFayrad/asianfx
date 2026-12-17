@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import authService from '../../services/authService';
@@ -8,33 +8,52 @@ import { useClearSession } from '@/hooks/useAuth';
 import toast from 'react-hot-toast';
 import '../../styles/forgotPassword.css';
 import { errorMessage } from '@/lib/supabaseClient';
+import { useResendCooldown } from '@/hooks/useResendCooldown';
+import { isCooldownErrorMessage } from '@/lib/otpCooldown';
 
 export default function ForgotPassword() {
     const router = useRouter();
     const clearSession = useClearSession();
     const [step, setStep] = useState(1); // 1: Email, 2: Reset
     const [loading, setLoading] = useState(false);
+    const [resending, setResending] = useState(false);
+    const sendLock = useRef(false);
+    const resetLock = useRef(false);
+    const resendLock = useRef(false);
     const [email, setEmail] = useState('');
     const [otp, setOtp] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
+    const { secondsLeft: resendSecondsLeft, coolingDown, triggerCooldown } = useResendCooldown('recovery', email);
 
     const handleSendOTP = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
+        if (sendLock.current || loading) return;
+        const cleanEmail = email.trim();
+        if (!cleanEmail) {
+            toast.error('Please enter your email address');
+            return;
+        }
+        sendLock.current = true;
         setLoading(true);
         try {
-            await authService.forgotPassword({ email });
+            await authService.forgotPassword({ email: cleanEmail });
+            triggerCooldown();
             toast.success('Reset code sent to your email!');
             setStep(2);
         } catch (error) {
-            toast.error(errorMessage(error, 'Failed to send reset code'));
+            const msg = errorMessage(error, 'Failed to send reset code');
+            if (isCooldownErrorMessage(msg)) triggerCooldown();
+            toast.error(msg);
         } finally {
+            sendLock.current = false;
             setLoading(false);
         }
     };
 
     const handleResetPassword = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
+        if (resetLock.current || loading) return;
         if (newPassword !== confirmPassword) {
             return toast.error('Passwords do not match');
         }
@@ -42,6 +61,7 @@ export default function ForgotPassword() {
             return toast.error('Password must be at least 6 characters');
         }
 
+        resetLock.current = true;
         setLoading(true);
         try {
             await authService.resetPassword({ email, otp: otp.trim(), newPassword });
@@ -52,7 +72,26 @@ export default function ForgotPassword() {
         } catch (error) {
             toast.error(errorMessage(error, 'Reset failed. Check your OTP.'));
         } finally {
+            resetLock.current = false;
             setLoading(false);
+        }
+    };
+
+    const handleResend = async () => {
+        if (resendLock.current || resending || loading || coolingDown) return;
+        resendLock.current = true;
+        setResending(true);
+        try {
+            await authService.forgotPassword({ email });
+            triggerCooldown();
+            toast.success('A new code has been sent to your email.');
+        } catch (error) {
+            const msg = errorMessage(error, 'Could not resend code. Please wait a minute and try again.');
+            if (isCooldownErrorMessage(msg)) triggerCooldown();
+            toast.error(msg);
+        } finally {
+            resendLock.current = false;
+            setResending(false);
         }
     };
 
@@ -139,18 +178,15 @@ export default function ForgotPassword() {
 
                         <button
                             type="button"
-                            disabled={loading}
-                            style={{ background: 'transparent', border: 'none', color: 'var(--t-gold)', marginTop: '1rem', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, display: 'block', width: '100%' }}
-                            onClick={async () => {
-                                try {
-                                    await authService.forgotPassword({ email });
-                                    toast.success('A new code has been sent to your email.');
-                                } catch (error) {
-                                    toast.error(errorMessage(error, 'Could not resend code. Please wait a minute and try again.'));
-                                }
-                            }}
+                            disabled={loading || resending || coolingDown}
+                            style={{ background: 'transparent', border: 'none', color: 'var(--t-gold)', marginTop: '1rem', cursor: loading || resending || coolingDown ? 'default' : 'pointer', opacity: loading || resending || coolingDown ? 0.65 : 1, fontSize: '0.85rem', fontWeight: 600, display: 'block', width: '100%' }}
+                            onClick={handleResend}
                         >
-                            Didn&apos;t get the code? Resend
+                            {resending
+                                ? 'Sending…'
+                                : coolingDown
+                                    ? `Resend code in ${resendSecondsLeft}s`
+                                    : "Didn't get the code? Resend"}
                         </button>
 
                         <button

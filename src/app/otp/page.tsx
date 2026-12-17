@@ -9,6 +9,8 @@ import { authKeys } from '@/hooks/useAuth';
 import toast from 'react-hot-toast';
 import '../../styles/otp.css';
 import { errorMessage } from '@/lib/supabaseClient';
+import { useResendCooldown } from '@/hooks/useResendCooldown';
+import { isCooldownErrorMessage } from '@/lib/otpCooldown';
 
 const OTP_LIFETIME_MS = 2 * 60 * 1000;
 
@@ -17,10 +19,14 @@ function OtpClient() {
     const searchParams = useSearchParams();
     const queryClient = useQueryClient();
     const email = searchParams.get('email');
+    const justSent = searchParams.get('sent') === '1';
 
     const [otp, setOtp] = useState(['', '', '', '', '', '']);
     const [loading, setLoading] = useState(false);
+    const verifyLock = useRef(false);
+    const resendLock = useRef(false);
     const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+    const { secondsLeft: resendSecondsLeft, coolingDown, triggerCooldown } = useResendCooldown('signup', email, justSent);
 
     // The code is valid for 2 minutes; restarts whenever a new code is sent.
     const [expiresAt, setExpiresAt] = useState(() => Date.now() + OTP_LIFETIME_MS);
@@ -88,12 +94,14 @@ function OtpClient() {
 
     const handleVerify = async (e?: React.FormEvent) => {
         if (e) e.preventDefault();
+        if (verifyLock.current || loading) return;
         const otpString = otp.join('').trim().replace(/\D/g, '');
         if (otpString.length !== 6) {
             toast.error('Please enter the full 6-digit code');
             return;
         }
 
+        verifyLock.current = true;
         setLoading(true);
         try {
             await authService.verifyOTP({ email: email || '', otp: otpString });
@@ -106,15 +114,18 @@ function OtpClient() {
             const msg = errorMessage(error, 'Verification failed. Incorrect OTP.');
             toast.error(msg);
         } finally {
+            verifyLock.current = false;
             setLoading(false);
         }
     };
 
     const handleResend = async () => {
-        if (resending) return;
+        if (resendLock.current || resending || coolingDown) return;
+        resendLock.current = true;
         setResending(true);
         try {
             await authService.resendOTP({ email: email || '' });
+            triggerCooldown();
             toast.success('New verification code sent to your email!');
             setOtp(['', '', '', '', '', '']);
             const t = Date.now();
@@ -122,8 +133,11 @@ function OtpClient() {
             setExpiresAt(t + OTP_LIFETIME_MS);
             inputRefs.current[0]?.focus();
         } catch (error) {
-            toast.error(errorMessage(error, 'Failed to resend code'));
+            const msg = errorMessage(error, 'Failed to resend code');
+            if (isCooldownErrorMessage(msg)) triggerCooldown();
+            toast.error(msg);
         } finally {
+            resendLock.current = false;
             setResending(false);
         }
     };
@@ -179,8 +193,12 @@ function OtpClient() {
 
                 <p className="otp-resend">
                     Didn&apos;t get the code?{' '}
-                    <button type="button" onClick={handleResend} disabled={resending}>
-                        {resending ? 'Sending…' : 'Resend code'}
+                    <button type="button" onClick={handleResend} disabled={resending || coolingDown}>
+                        {resending
+                            ? 'Sending…'
+                            : coolingDown
+                                ? `Resend code in ${resendSecondsLeft}s`
+                                : 'Resend code'}
                     </button>
                 </p>
 

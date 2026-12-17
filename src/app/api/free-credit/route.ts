@@ -1,4 +1,4 @@
-import { MAIL_NOT_CONFIGURED, mailConfig, sendBulk } from '@/lib/mailer';
+import { isAllBulkEmailsPaused, sendBulk, signalMailConfig } from '@/lib/mailer';
 import { isAdminResponse, requireAdmin } from '@/lib/adminAuth';
 import { drainEmailQueue, emailJobResponse, emailService, enqueueEmail, legacyBulkResponse } from '@/lib/emailQueue';
 import { buildFreeCreditEmail } from '@/lib/emailTemplates';
@@ -10,7 +10,8 @@ import { buildFreeCreditEmail } from '@/lib/emailTemplates';
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
-    if (!mailConfig()) return Response.json({ message: MAIL_NOT_CONFIGURED }, { status: 503 });
+    const mail = signalMailConfig();
+    if (!mail.ok) return Response.json({ message: mail.error }, { status: 503 });
     const admin = await requireAdmin(request, { superOnly: true });
     if (isAdminResponse(admin)) return admin;
 
@@ -46,6 +47,9 @@ export async function POST(request: Request) {
         });
         if (!queued.ok) {
             if (queued.missing) {
+                if (isAllBulkEmailsPaused()) {
+                    return Response.json({ credited: members.length, sent: 0, failed: 0, unknown: 0, pending: 0, paused: true, message: 'Email sending is paused (EMAIL_SENDING_PAUSED=true).' }, { status: 503 });
+                }
                 const valid = members.filter((m) => m.email);
                 const result = valid.length
                     ? await sendBulk(valid.map((m) => ({ email: String(m.email).trim(), name: m.name })), { subject, html })

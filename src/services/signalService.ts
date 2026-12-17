@@ -151,7 +151,14 @@ const notifySignalByEmail = async (signalId: number): Promise<EmailResult> => {
             });
             const body = await res.json().catch(() => ({}));
             return res.ok
-                ? { sent: body.sent || 0, failed: body.failed || 0, unknown: body.unknown || 0, pending: body.pending || 0 }
+                ? {
+                    sent: body.sent || 0,
+                    failed: body.failed || 0,
+                    unknown: body.unknown || 0,
+                    pending: body.pending || 0,
+                    paused: Boolean(body.paused),
+                    message: typeof body.message === 'string' ? body.message : undefined,
+                }
                 : { error: body.message || 'Email failed' };
         } catch (e) {
             lastError = errorMessage(e); // network error — try once more with the same attempt id

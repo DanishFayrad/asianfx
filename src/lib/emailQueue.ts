@@ -1,6 +1,16 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { buildResendMessages, mailConfig, MAIL_NOT_CONFIGURED, postResendBatch, sendMail, type BulkResult } from '@/lib/mailer';
-import { normalizeRecipients, type CleanRecipient } from '@/lib/emailAddress';
+import {
+    buildResendMessages,
+    getBatchDelayMs,
+    getBatchSize,
+    isAllBulkEmailsPaused,
+    isSignalEmailsPaused,
+    postResendBatch,
+    sendMail,
+    signalMailConfig,
+    type BulkResult,
+} from '@/lib/mailer';
+import { interleaveByDomain, normalizeRecipients, type CleanRecipient } from '@/lib/emailAddress';
 import { buildFreeCreditEmail } from '@/lib/emailTemplates';
 import { mergeEmailStatus } from '@/lib/resendWebhook';
 
@@ -13,8 +23,11 @@ export interface EmailSummary {
     unknown: number;
     /** Still queued or claimed. A later worker run sends them. */
     pending: number;
+    paused?: boolean;
     error?: string;
 }
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface EmailJob {
     id: number;
@@ -68,7 +81,7 @@ export async function enqueueEmail(
         recipients: { email?: string | null; name?: string | null }[];
     },
 ): Promise<{ ok: true; jobId: number; created: boolean } | { ok: false; missing: boolean; error: string }> {
-    const recipients = normalizeRecipients(input.recipients);
+    const recipients = interleaveByDomain(normalizeRecipients(input.recipients));
     if (!recipients.length) return { ok: false, missing: false, error: 'No valid email addresses' };
 
     const inserted = await service.from('email_jobs').insert({
@@ -111,6 +124,31 @@ async function insertRecipients(service: Service, jobId: number, recipients: Cle
     return { ok: true as const };
 }
 
+/** True if an email job of `kind` (with a different idempotency key) was created recently. */
+export async function hasRecentEmailJob(
+    service: Service,
+    kind: EmailKind,
+    withinSeconds: number,
+    excludeIdempotencyKey?: string,
+): Promise<boolean> {
+    if (withinSeconds <= 0) return false;
+    const cutoff = new Date(Date.now() - withinSeconds * 1000).toISOString();
+    let query = service
+        .from('email_jobs')
+        .select('id, idempotency_key')
+        .eq('kind', kind)
+        .gte('created_at', cutoff)
+        .order('id', { ascending: false })
+        .limit(5);
+    if (excludeIdempotencyKey) query = query.neq('idempotency_key', excludeIdempotencyKey);
+    const { data, error } = await query;
+    if (error) {
+        if (missingTable(error)) return false;
+        return false;
+    }
+    return Array.isArray(data) && data.length > 0;
+}
+
 export async function drainEmailQueue(
     service: Service,
     opts: { jobId?: number; kind?: EmailKind; budgetMs?: number },
@@ -130,14 +168,22 @@ export async function drainEmailQueue(
 
     const jobs = (data || []) as EmailJob[];
     let lastError: string | undefined;
+    let paused = false;
     for (const job of jobs) {
         if (Date.now() >= deadline) break;
+        const jobPaused = isAllBulkEmailsPaused()
+            || ((job.kind === 'signal' || job.kind === 'coming_soon') && isSignalEmailsPaused());
+        if (jobPaused) {
+            paused = true;
+            lastError = 'Email sending is paused via environment configuration. Job remains queued.';
+            continue;
+        }
         const outcome = await drainJob(service, job, deadline);
         if (outcome) lastError = outcome;
     }
 
-    if (opts.jobId) return { ...(await summarize(service, opts.jobId)), error: lastError };
-    const totals: EmailSummary = { sent: 0, failed: 0, unknown: 0, pending: 0, error: lastError };
+    if (opts.jobId) return { ...(await summarize(service, opts.jobId)), paused: paused || undefined, error: lastError };
+    const totals: EmailSummary = { sent: 0, failed: 0, unknown: 0, pending: 0, paused: paused || undefined, error: lastError };
     for (const job of jobs) {
         const one = await summarize(service, job.id);
         totals.sent += one.sent;
@@ -154,14 +200,21 @@ async function drainJob(service: Service, job: EmailJob, deadline: number): Prom
     await service.from('email_jobs').update({ status: 'sending', updated_at: new Date().toISOString() }).eq('id', job.id).neq('status', 'completed');
 
     const worker = crypto.randomUUID();
+    const batchLimit = getBatchSize();
+    const batchDelayMs = getBatchDelayMs();
+    let batchCount = 0;
     let lastError: string | undefined;
     while (Date.now() < deadline) {
+        if (batchCount > 0 && batchDelayMs > 0) {
+            if (Date.now() + batchDelayMs >= deadline) break;
+            await wait(batchDelayMs);
+        }
         const batchKey = `${job.idempotency_key}/b${crypto.randomUUID()}`.slice(0, 200);
         const { data, error } = await service.rpc('claim_email_recipients', {
             p_job_id: job.id,
             p_worker: worker,
             p_new_key: batchKey,
-            p_limit: 100,
+            p_limit: batchLimit,
         });
         if (error) {
             if (missingTable(error)) return error.message;
@@ -169,6 +222,7 @@ async function drainJob(service: Service, job: EmailJob, deadline: number): Prom
         }
         const claimed = (Array.isArray(data) ? data : []) as ClaimedRecipient[];
         if (!claimed.length) break;
+        batchCount += 1;
         try {
             const problem = await sendClaimed(service, ready.subject, ready.html, claimed);
             if (problem) lastError = problem;
@@ -219,17 +273,18 @@ async function sendClaimed(service: Service, subject: string, html: string, rows
 async function sendGroup(service: Service, subject: string, html: string, rows: ClaimedRecipient[]): Promise<string | undefined> {
     if (!rows.length) return undefined;
     const key = rows[0].batch_key.slice(0, 256);
-    const config = mailConfig();
-    if (!config) {
-        await record(service, rows.map((r) => ({ id: r.id, status: 'failed', error: MAIL_NOT_CONFIGURED })));
-        return MAIL_NOT_CONFIGURED;
+    const checked = signalMailConfig();
+    if (!checked.ok) {
+        await record(service, rows.map((r) => ({ id: r.id, status: 'failed', error: checked.error })));
+        return checked.error;
     }
+    const config = checked.config;
 
     if (config.host.toLowerCase() !== 'smtp.resend.com') {
         const failed: ClaimedRecipient[] = [];
         const accepted: ClaimedRecipient[] = [];
         for (const row of rows) {
-            const res = await sendMail({ to: { email: row.email, name: row.name }, subject, html });
+            const res = await sendMail({ to: { email: row.email, name: row.name }, subject, html, replyTo: config.replyTo });
             (res.ok ? accepted : failed).push(row);
         }
         if (accepted.length) await record(service, accepted.map((r) => ({ id: r.id, status: 'accepted', error: null })));
@@ -315,9 +370,10 @@ export const emailJobResponse = (summary: EmailSummary, jobId: number) => {
         unknown: summary.unknown,
         pending: summary.pending,
         job_id: jobId,
-        message: undefined as string | undefined,
+        paused: summary.paused || undefined,
+        message: summary.paused ? summary.error : (undefined as string | undefined),
     };
-    if (!summary.sent && !summary.pending && (summary.failed || summary.unknown)) {
+    if (!summary.paused && !summary.sent && !summary.pending && (summary.failed || summary.unknown)) {
         body.message = `Email provider rejected the send: ${summary.error || 'unknown error'}`;
         return Response.json(body, { status: 502 });
     }
@@ -350,6 +406,9 @@ export const applyResendEvent = async (input: { eventId: string; eventType: stri
         if (error.code === '23505') return { ok: true as const, duplicate: true };
         if (missingTable(error)) return { ok: false as const, status: 503, message: 'Run supabase/migrate_email_jobs.sql first.' };
         return { ok: false as const, status: 500, message: error.message };
+    }
+    if (input.eventType === 'email.delivery_delayed') {
+        console.warn('Resend delivery delayed', { eventId: input.eventId, resendId: input.resendId });
     }
     if (!input.resendId || !input.status) return { ok: true as const, duplicate: false };
 

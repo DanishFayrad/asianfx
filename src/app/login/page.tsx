@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, type FormEvent } from 'react';
+import React, { useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation } from '@tanstack/react-query';
 import authService from '@/services/authService';
@@ -18,6 +18,7 @@ export default function Login() {
   const [password, setPassword] = useState<string>('');
 
   const setCurrentUser = useSetCurrentUser();
+  const submitLock = useRef(false);
 
   // Redirect after login is handled centrally by AuthGuard (honours ?next=) once the user is set.
   const login = useMutation({
@@ -34,6 +35,8 @@ export default function Login() {
 
   const handleLogin = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitLock.current || isLoading) return;
+    submitLock.current = true;
     try {
       await login.mutateAsync({ email, password });
     } catch (err) {
@@ -42,6 +45,8 @@ export default function Login() {
         toast.error('Email not verified. Please verify your 6-digit code.');
         router.push(`/otp?email=${encodeURIComponent(email)}`);
       }
+    } finally {
+      submitLock.current = false;
     }
   };
 

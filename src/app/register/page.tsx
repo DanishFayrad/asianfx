@@ -18,6 +18,7 @@ const COUNTRIES = defaultCountries.map((c) => parseCountry(c)).sort((a, b) => a.
 export default function Register() {
   const router = useRouter();
   const [showPassword, setShowPassword] = useState(false);
+  const submitLock = useRef(false);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -57,7 +58,10 @@ export default function Register() {
         return;
       }
       toast.success('Verification code sent to your email!');
-      router.push(`/otp?email=${encodeURIComponent(variables.email)}`);
+      router.push(`/otp?email=${encodeURIComponent(variables.email)}&sent=1`);
+    },
+    onSettled: () => {
+      submitLock.current = false;
     },
   });
   const isLoading = register.isPending;
@@ -94,10 +98,12 @@ export default function Register() {
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitLock.current || isLoading) return;
     if (!phoneHasNumber) {
       setPhoneError('Please enter your phone number.');
       return;
     }
+    submitLock.current = true;
     register.mutate(formData);
   };
 

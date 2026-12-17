@@ -1,16 +1,47 @@
 import nodemailer, { type Transporter } from 'nodemailer';
+import { interleaveByDomain } from '@/lib/emailAddress';
+import {
+    EXPECTED_SIGNAL_FROM_EMAIL,
+    getBatchConcurrency,
+    getBatchDelayMs,
+    getBatchSize,
+    getRequestsPerSecond,
+    isAllBulkEmailsPaused,
+    isSignalEmailsPaused,
+    isValidSignalFromEmail,
+} from '@/lib/emailPolicy';
+
+export {
+    EXPECTED_SIGNAL_FROM_EMAIL,
+    getBatchConcurrency,
+    getBatchDelayMs,
+    getBatchSize,
+    getRequestsPerSecond,
+    isAllBulkEmailsPaused,
+    isSignalEmailsPaused,
+    isValidSignalFromEmail,
+};
 
 // Sends email through Resend (smtp.resend.com). Bulk sends (signal / coming-soon emails) use
-// Resend's batch API with the same key, so a big member list never trips the per-second limit.
+// Resend's batch API with the same key, paced safely so bursts don't trigger Gmail delays.
 // Server-only env vars (set in Vercel / .env, NEVER prefixed with NEXT_PUBLIC_):
-//   SMTP_HOST        smtp.resend.com (any other SMTP server also works, sent one by one)
-//   SMTP_PORT        465 for Resend, defaults to 587
-//   SMTP_USER        "resend"
-//   SMTP_PASS        the Resend API key
-//   MAIL_FROM_EMAIL  an address on the verified domain, e.g. no-reply@asianfxsignals.com
-//   MAIL_FROM_NAME   optional, defaults to "AsianFX"
-//   MAIL_REPLY_TO    optional, where member replies go — defaults to info@asianfxsignals.com
-//   MAIL_BATCH_CONCURRENCY  optional, Resend batch calls in flight at once (1–10, default 4)
+//   SMTP_HOST                 smtp.resend.com (any other SMTP server also works, sent one by one)
+//   SMTP_PORT                 465 for Resend, defaults to 587
+//   SMTP_USER                 "resend"
+//   SMTP_PASS                 the Resend API key
+//   MAIL_FROM_EMAIL           default sender on the verified domain (e.g. signals@send.asianfxsignals.com)
+//   MAIL_FROM_NAME            optional, defaults to "AsianFX"
+//   MAIL_REPLY_TO             optional, where member replies go — defaults to info@asianfxsignals.com
+//   SIGNAL_FROM_EMAIL         optional dedicated override for signal/batch emails (must be signals@send.asianfxsignals.com)
+//   SIGNAL_EMAILS_PAUSED      "true" to pause signal & coming-soon sending (jobs stay queued in DB)
+//   EMAIL_SENDING_PAUSED      "true" to pause all bulk/queue sending
+//   MAIL_BATCH_SIZE           optional, recipients per Resend batch call (1–100, default 25)
+//   MAIL_BATCH_DELAY_MS       optional, pause between batch calls in ms (0–30000, default 1500)
+//   MAIL_BATCH_CONCURRENCY    optional, Resend batch calls in flight at once (1–10, default 1)
+//   MAIL_REQUESTS_PER_SECOND  optional, Resend API request rate cap (1–10, default 2)
+
+export const MAIL_NOT_CONFIGURED = 'Email is not configured (SMTP_HOST / SMTP_USER / SMTP_PASS / MAIL_FROM_EMAIL missing).';
+export const SIGNAL_SENDER_INVALID = `Signal emails must send from ${EXPECTED_SIGNAL_FROM_EMAIL} (never info@ or otp@). Check SIGNAL_FROM_EMAIL / MAIL_FROM_EMAIL.`;
 
 export interface MailOptions {
     to: { email: string; name?: string | null };
@@ -19,16 +50,42 @@ export interface MailOptions {
     replyTo?: string;
 }
 
-export const MAIL_NOT_CONFIGURED = 'Email is not configured (SMTP_HOST / SMTP_USER / SMTP_PASS / MAIL_FROM_EMAIL missing).';
+export interface ResolvedMailConfig {
+    host: string;
+    user: string;
+    pass: string;
+    port: number;
+    from: { email: string; name: string };
+    replyTo?: string;
+}
 
 /** Returns the settings when email is configured, otherwise null. */
-export const mailConfig = () => {
+export const mailConfig = (): ResolvedMailConfig | null => {
     const host = process.env.SMTP_HOST?.trim();
     const user = process.env.SMTP_USER?.trim();
     const pass = process.env.SMTP_PASS?.trim();
     const email = process.env.MAIL_FROM_EMAIL?.trim();
     if (!host || !user || !pass || !email) return null;
     return { host, user, pass, port: Number(process.env.SMTP_PORT) || 587, from: { email, name: process.env.MAIL_FROM_NAME || 'AsianFX' } };
+};
+
+/**
+ * Mail configuration for signal & bulk alerts.
+ * Strictly requires the sender address to be signals@send.asianfxsignals.com.
+ */
+export const signalMailConfig = (): { ok: true; config: ResolvedMailConfig } | { ok: false; error: string } => {
+    const host = process.env.SMTP_HOST?.trim();
+    const user = process.env.SMTP_USER?.trim();
+    const pass = process.env.SMTP_PASS?.trim();
+    const email = (process.env.SIGNAL_FROM_EMAIL || process.env.MAIL_FROM_EMAIL || '').trim();
+    if (!host || !user || !pass || !email) return { ok: false, error: MAIL_NOT_CONFIGURED };
+    if (!isValidSignalFromEmail(email)) return { ok: false, error: SIGNAL_SENDER_INVALID };
+    const name = (process.env.SIGNAL_FROM_NAME || process.env.MAIL_FROM_NAME || 'AsianFX').trim() || 'AsianFX';
+    const replyTo = (process.env.SIGNAL_REPLY_TO || process.env.MAIL_REPLY_TO || 'info@asianfxsignals.com').trim();
+    return {
+        ok: true,
+        config: { host, user, pass, port: Number(process.env.SMTP_PORT) || 587, from: { email, name }, replyTo },
+    };
 };
 
 // One pooled connection set per server instance, reused across sends.
@@ -102,13 +159,9 @@ export interface BulkResult {
     error?: string;
 }
 
-const RESEND_BATCH_SIZE = 100;     // Resend's maximum emails per batch call
 const MAX_TRIES = 5;
 const REQUEST_TIMEOUT_MS = 15_000;
-const REQUESTS_PER_SECOND = 8;     // Resend allows 10/s per team; leave room for the contact form etc.
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-const batchConcurrency = () => Math.min(Math.max(Math.floor(Number(process.env.MAIL_BATCH_CONCURRENCY)) || 4, 1), 10);
 
 /** Exponential backoff with jitter; Resend's Retry-After wins when it sends one. */
 const backoffMs = (attempt: number, retryAfterSec?: number) => {
@@ -118,9 +171,10 @@ const backoffMs = (attempt: number, retryAfterSec?: number) => {
 };
 
 /** Spaces out request starts so all parallel workers together stay under the per-second limit. */
-const createRateGate = (perSecond: number) => {
+const createRateGate = () => {
     let nextSlot = 0;
     return async () => {
+        const perSecond = getRequestsPerSecond();
         const now = Date.now();
         const slot = Math.max(now, nextSlot);
         nextSlot = slot + 1000 / perSecond;
@@ -129,18 +183,18 @@ const createRateGate = (perSecond: number) => {
 };
 
 // Shared by every batch call in this server instance (signal jobs and the legacy bulk path).
-const batchGate = createRateGate(REQUESTS_PER_SECOND);
+const batchGate = createRateGate();
 
-const fromHeader = (c: NonNullable<ReturnType<typeof mailConfig>>) =>
+const fromHeader = (c: ResolvedMailConfig) =>
     `"${c.from.name.replace(/["\\]/g, '')}" <${c.from.email}>`;
 
 /** One Resend batch payload. The same recipients and key must be sent again on a retry. */
 export const buildResendMessages = (
-    config: NonNullable<ReturnType<typeof mailConfig>>,
+    config: ResolvedMailConfig,
     recipients: BulkRecipient[],
     mail: { subject: string; html: string; replyTo?: string },
 ) => {
-    const replyTo = mail.replyTo || process.env.MAIL_REPLY_TO || 'info@asianfxsignals.com';
+    const replyTo = mail.replyTo || config.replyTo || process.env.MAIL_REPLY_TO || 'info@asianfxsignals.com';
     const text = htmlToText(mail.html);
     return recipients.map((r) => ({
         from: fromHeader(config),
@@ -209,24 +263,37 @@ export const postResendBatch = async (
 
 /**
  * Send the same email to many members. Never throws.
- * Resend → batch API, 100 per call, a few calls in parallel (rate-limited), each with an
- *   idempotency key `<idempotencyKey>/b<n>` so retries never double-send. A batch Resend
+ * Resend → batch API, paced by MAIL_BATCH_SIZE (default 25) and MAIL_BATCH_DELAY_MS (default 1500ms),
+ *   each with an idempotency key `<idempotencyKey>/b<n>` so retries never double-send. A batch Resend
  *   refuses outright (usually one bad address) is split in half until the bad address is
  *   isolated, so everyone else still gets the email.
  * Other SMTP servers → one by one, 3 at a time, each retried a few times.
  *
- * `idempotencyKey` names this send attempt (e.g. `signal-42/<attempt id>`). Calling again with the
+ * `idempotencyKey` names this send attempt (e.g. `signal-42`). Calling again with the
  * same key and the same recipients within 24h sends nothing new. Leave it out for a fresh attempt.
  */
 export const sendBulk = async (
     recipients: BulkRecipient[],
-    mail: { subject: string; html: string; replyTo?: string; idempotencyKey?: string },
+    mail: { subject: string; html: string; replyTo?: string; idempotencyKey?: string; strictSignalSender?: boolean },
 ): Promise<BulkResult> => {
     const result: BulkResult = { sent: 0, failed: 0, unknown: 0, ids: [] };
-    const config = mailConfig();
-    if (!config) return { ...result, failed: recipients.length, error: MAIL_NOT_CONFIGURED };
+    if (isSignalEmailsPaused()) {
+        return { ...result, failed: recipients.length, error: 'Signal/bulk emails are currently paused via environment configuration.' };
+    }
 
-    const replyTo = mail.replyTo || process.env.MAIL_REPLY_TO || 'info@asianfxsignals.com';
+    let config: ResolvedMailConfig;
+    if (mail.strictSignalSender !== false) {
+        const checked = signalMailConfig();
+        if (!checked.ok) return { ...result, failed: recipients.length, error: checked.error };
+        config = checked.config;
+    } else {
+        const general = mailConfig();
+        if (!general) return { ...result, failed: recipients.length, error: MAIL_NOT_CONFIGURED };
+        config = general;
+    }
+
+    const replyTo = mail.replyTo || config.replyTo || process.env.MAIL_REPLY_TO || 'info@asianfxsignals.com';
+    const orderedRecipients = interleaveByDomain(recipients);
 
     if (config.host.toLowerCase() === 'smtp.resend.com') {
         const keyBase = (mail.idempotencyKey || `bulk-${crypto.randomUUID()}`).slice(0, 180);
@@ -254,18 +321,21 @@ export const sendBulk = async (
             else result.unknown += chunk.length; // 'unknown' or 'duplicate' (already handled by an earlier request)
         };
 
+        const size = getBatchSize();
+        const delayMs = getBatchDelayMs();
         const chunks: BulkRecipient[][] = [];
-        for (let i = 0; i < recipients.length; i += RESEND_BATCH_SIZE) chunks.push(recipients.slice(i, i + RESEND_BATCH_SIZE));
+        for (let i = 0; i < orderedRecipients.length; i += size) chunks.push(orderedRecipients.slice(i, i + size));
 
-        // A few workers pull batches off the list — bounded parallelism, never one Promise per batch.
+        // Paced workers pull batches off the list — bounded parallelism and inter-batch delay.
         let next = 0;
         const worker = async () => {
             while (next < chunks.length) {
                 const index = next++;
+                if (index > 0 && delayMs > 0) await wait(delayMs);
                 await sendChunk(chunks[index], `${keyBase}/b${index}`);
             }
         };
-        await Promise.all(Array.from({ length: Math.min(batchConcurrency(), chunks.length) }, worker));
+        await Promise.all(Array.from({ length: Math.min(getBatchConcurrency(), chunks.length) }, worker));
         return result;
     }
 
@@ -278,8 +348,8 @@ export const sendBulk = async (
         }
         result.failed += 1;
     };
-    for (let i = 0; i < recipients.length; i += 3) {
-        await Promise.all(recipients.slice(i, i + 3).map(sendOne));
+    for (let i = 0; i < orderedRecipients.length; i += 3) {
+        await Promise.all(orderedRecipients.slice(i, i + 3).map(sendOne));
     }
     return result;
 };

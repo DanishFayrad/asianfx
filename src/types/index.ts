@@ -78,6 +78,8 @@ export interface EmailResult {
     unknown?: number;
     /** Saved, not sent yet. The worker finishes these. */
     pending?: number;
+    paused?: boolean;
+    message?: string;
     error?: string;
 }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
@@ -19,6 +19,7 @@ export default function ResetPasswordPage() {
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [saving, setSaving] = useState(false);
+    const submitLock = useRef(false);
 
     // The link puts a recovery session in the URL; the Supabase client picks it up on load.
     useEffect(() => {
@@ -35,8 +36,10 @@ export default function ResetPasswordPage() {
 
     const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
+        if (submitLock.current || saving) return;
         if (newPassword.length < 6) { toast.error('Password must be at least 6 characters'); return; }
         if (newPassword !== confirmPassword) { toast.error('Passwords do not match'); return; }
+        submitLock.current = true;
         setSaving(true);
         try {
             const { error } = await supabase.auth.updateUser({ password: newPassword });
@@ -48,6 +51,7 @@ export default function ResetPasswordPage() {
         } catch (err) {
             toast.error(errorMessage(err, 'Could not update your password. Please request a new link.'));
         } finally {
+            submitLock.current = false;
             setSaving(false);
         }
     };

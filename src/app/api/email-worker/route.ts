@@ -25,7 +25,14 @@ async function run(request: Request) {
 
     const summary = await drainEmailQueue(service, { budgetMs: 50_000 });
     if (summary.missing) return Response.json({ message: 'Run supabase/migrate_email_jobs.sql first.' }, { status: 503 });
-    return Response.json({ sent: summary.sent, failed: summary.failed, unknown: summary.unknown, pending: summary.pending });
+    return Response.json({
+        sent: summary.sent,
+        failed: summary.failed,
+        unknown: summary.unknown,
+        pending: summary.pending,
+        paused: summary.paused || undefined,
+        message: summary.paused ? summary.error : undefined,
+    });
 }
 
 export async function GET(request: Request) {
