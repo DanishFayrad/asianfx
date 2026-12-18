@@ -682,9 +682,10 @@
     right: -100%;
     width: 280px;
     height: calc(100vh - 64px);
+    height: calc(100dvh - 64px);
     background: var(--t-bg);
     flex-direction: column;
-    padding: 2rem;
+    padding: 2rem 2rem max(2rem, env(safe-area-inset-bottom));
     gap: 1.5rem;
     transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     border-left: 1px solid var(--border-color);

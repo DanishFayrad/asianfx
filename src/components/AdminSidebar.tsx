@@ -70,15 +70,27 @@ export default function AdminSidebar({ active, user, pendingDeposits = 0, onLogo
                 ))}
             </nav>
 
-            <div className="asb-user">
-                <div className="asb-avatar" aria-hidden="true">{initials(name)}</div>
-                <div className="asb-user-text">
-                    <strong>{name}</strong>
-                    <small>{user?.email || 'Admin account'}</small>
+            <div className="asb-footer">
+                <div className="asb-user">
+                    <div className="asb-avatar" aria-hidden="true">{initials(name)}</div>
+                    <div className="asb-user-text">
+                        <strong>{name}</strong>
+                        <small>{user?.email || 'Admin account'}</small>
+                    </div>
                 </div>
                 {onLogout && (
-                    <button type="button" className="asb-logout" onClick={onLogout} aria-label="Log out" title="Log out">
+                    <button
+                        type="button"
+                        className="asb-logout"
+                        onClick={() => {
+                            onClose();
+                            onLogout();
+                        }}
+                        aria-label="Log out"
+                        title="Log out"
+                    >
                         <IconLogout />
+                        <span>Log Out</span>
                     </button>
                 )}
             </div>
