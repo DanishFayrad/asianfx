@@ -274,7 +274,7 @@ export const postResendBatch = async (
  */
 export const sendBulk = async (
     recipients: BulkRecipient[],
-    mail: { subject: string; html: string; replyTo?: string; idempotencyKey?: string; strictSignalSender?: boolean },
+    mail: { subject: string; html: string; replyTo?: string; idempotencyKey?: string; strictSignalSender?: boolean; fast?: boolean },
 ): Promise<BulkResult> => {
     const result: BulkResult = { sent: 0, failed: 0, unknown: 0, ids: [] };
     if (isSignalEmailsPaused()) {
@@ -321,8 +321,9 @@ export const sendBulk = async (
             else result.unknown += chunk.length; // 'unknown' or 'duplicate' (already handled by an earlier request)
         };
 
-        const size = getBatchSize();
-        const delayMs = getBatchDelayMs();
+        const size = mail.fast ? 100 : getBatchSize();
+        const delayMs = mail.fast ? 0 : getBatchDelayMs();
+        const concurrency = mail.fast ? 4 : getBatchConcurrency();
         const chunks: BulkRecipient[][] = [];
         for (let i = 0; i < orderedRecipients.length; i += size) chunks.push(orderedRecipients.slice(i, i + size));
 
@@ -335,7 +336,7 @@ export const sendBulk = async (
                 await sendChunk(chunks[index], `${keyBase}/b${index}`);
             }
         };
-        await Promise.all(Array.from({ length: Math.min(getBatchConcurrency(), chunks.length) }, worker));
+        await Promise.all(Array.from({ length: Math.min(concurrency, chunks.length) }, worker));
         return result;
     }
 

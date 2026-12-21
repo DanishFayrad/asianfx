@@ -55,7 +55,7 @@ export async function POST(request: Request) {
         if (isSignalEmailsPaused()) {
             return Response.json({ sent: 0, failed: 0, pending: 0, paused: true, message: 'Signal emails are paused (SIGNAL_EMAILS_PAUSED=true).' }, { status: 503 });
         }
-        return legacyBulkResponse(await sendBulk(addressed.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey }));
+        return legacyBulkResponse(await sendBulk(addressed.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey, fast: true }));
     }
 
     const queued = await enqueueEmail(service, {
@@ -71,7 +71,7 @@ export async function POST(request: Request) {
             if (isSignalEmailsPaused()) {
                 return Response.json({ sent: 0, failed: 0, pending: 0, paused: true, message: 'Signal emails are paused (SIGNAL_EMAILS_PAUSED=true).' }, { status: 503 });
             }
-            return legacyBulkResponse(await sendBulk(addressed.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey }));
+            return legacyBulkResponse(await sendBulk(addressed.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey, fast: true }));
         }
         if (queued.error === 'No valid email addresses') {
             return Response.json({ sent: 0, failed: 0, pending: 0, message: 'No active members with a valid email.' }, { status: 400 });
@@ -79,6 +79,6 @@ export async function POST(request: Request) {
         return Response.json({ message: queued.error }, { status: 500 });
     }
 
-    const summary = await drainEmailQueue(service, { jobId: queued.jobId, budgetMs: 45_000 });
+    const summary = await drainEmailQueue(service, { jobId: queued.jobId, budgetMs: 50_000, batchSize: 100, batchDelayMs: 0 });
     return emailJobResponse(summary, queued.jobId);
 }

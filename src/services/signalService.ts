@@ -150,6 +150,12 @@ const notifySignalByEmail = async (signalId: number): Promise<EmailResult> => {
                 body: JSON.stringify({ signal_id: signalId, attempt_id: attemptId }),
             });
             const body = await res.json().catch(() => ({}));
+            if (res.ok && body.pending > 0 && !body.paused && session?.access_token) {
+                fetch('/api/email-worker', {
+                    method: 'POST',
+                    headers: { authorization: `Bearer ${session.access_token}` },
+                }).catch(() => undefined);
+            }
             return res.ok
                 ? {
                     sent: body.sent || 0,

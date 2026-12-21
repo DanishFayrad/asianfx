@@ -149,12 +149,59 @@ export async function hasRecentEmailJob(
     return Array.isArray(data) && data.length > 0;
 }
 
+const COMING_SOON_MAX_AGE_MS = 15 * 60 * 1000;
+const JOB_PRIORITY: Record<EmailKind, number> = { signal: 0, coming_soon: 1, free_credit: 2 };
+
+/**
+ * Cancel unfinished jobs of a given kind (e.g. stale `coming_soon` alerts when a real
+ * signal is published or after 15 minutes), so outdated alerts are never sent late.
+ */
+export async function cancelPendingEmailJobs(
+    service: Service,
+    kind: EmailKind,
+    reason: string,
+    opts?: { olderThanMs?: number },
+): Promise<void> {
+    try {
+        let query = service
+            .from('email_jobs')
+            .select('id')
+            .eq('kind', kind)
+            .in('status', ['queued', 'sending']);
+        if (opts?.olderThanMs && opts.olderThanMs > 0) {
+            query = query.lt('created_at', new Date(Date.now() - opts.olderThanMs).toISOString());
+        }
+        const { data, error } = await query;
+        if (error || !data?.length) return;
+        const jobIds = data.map((j: { id: number }) => j.id);
+        const now = new Date().toISOString();
+        await service
+            .from('email_recipients')
+            .update({ status: 'failed', last_error: reason, locked_at: null, updated_at: now })
+            .in('job_id', jobIds)
+            .in('status', ['queued', 'unknown']);
+        await service
+            .from('email_jobs')
+            .update({ status: 'completed', updated_at: now })
+            .in('id', jobIds);
+    } catch {
+        // Non-fatal: never block a signal email because cleanup failed.
+    }
+}
+
 export async function drainEmailQueue(
     service: Service,
-    opts: { jobId?: number; kind?: EmailKind; budgetMs?: number },
+    opts: { jobId?: number; kind?: EmailKind; budgetMs?: number; batchSize?: number; batchDelayMs?: number },
 ): Promise<EmailSummary & { missing?: boolean }> {
     const budgetMs = opts.budgetMs ?? 45_000;
     const deadline = Date.now() + budgetMs;
+
+    if (!opts.jobId && (!opts.kind || opts.kind === 'coming_soon')) {
+        await cancelPendingEmailJobs(service, 'coming_soon', 'Expired: coming-soon alert timed out', {
+            olderThanMs: COMING_SOON_MAX_AGE_MS,
+        });
+    }
+
     let query = service.from('email_jobs').select('*').order('id', { ascending: true }).limit(20);
     if (opts.jobId) query = query.eq('id', opts.jobId);
     else query = query.in('status', ['queued', 'sending']);
@@ -166,7 +213,9 @@ export async function drainEmailQueue(
         return { sent: 0, failed: 0, unknown: 0, pending: 0, error: error.message };
     }
 
-    const jobs = (data || []) as EmailJob[];
+    const jobs = ((data || []) as EmailJob[]).sort(
+        (a, b) => (JOB_PRIORITY[a.kind] ?? 9) - (JOB_PRIORITY[b.kind] ?? 9) || a.id - b.id,
+    );
     let lastError: string | undefined;
     let paused = false;
     for (const job of jobs) {
@@ -178,7 +227,7 @@ export async function drainEmailQueue(
             lastError = 'Email sending is paused via environment configuration. Job remains queued.';
             continue;
         }
-        const outcome = await drainJob(service, job, deadline);
+        const outcome = await drainJob(service, job, deadline, opts);
         if (outcome) lastError = outcome;
     }
 
@@ -194,14 +243,20 @@ export async function drainEmailQueue(
     return totals;
 }
 
-async function drainJob(service: Service, job: EmailJob, deadline: number): Promise<string | undefined> {
+async function drainJob(
+    service: Service,
+    job: EmailJob,
+    deadline: number,
+    opts?: { batchSize?: number; batchDelayMs?: number },
+): Promise<string | undefined> {
     const ready = await ensureRendered(service, job);
     if (!ready.subject || !ready.html) return 'Email content is missing';
     await service.from('email_jobs').update({ status: 'sending', updated_at: new Date().toISOString() }).eq('id', job.id).neq('status', 'completed');
 
     const worker = crypto.randomUUID();
-    const batchLimit = getBatchSize();
-    const batchDelayMs = getBatchDelayMs();
+    const rawLimit = opts?.batchSize ?? getBatchSize();
+    const batchLimit = Math.min(Math.max(Math.floor(rawLimit), 1), 100);
+    const batchDelayMs = Math.max(opts?.batchDelayMs ?? getBatchDelayMs(), 0);
     let batchCount = 0;
     let lastError: string | undefined;
     while (Date.now() < deadline) {

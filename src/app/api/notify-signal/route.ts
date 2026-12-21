@@ -1,7 +1,7 @@
 import { getSignalRecipients } from '@/lib/signalRecipients';
 import { isSignalEmailsPaused, sendBulk, signalMailConfig } from '@/lib/mailer';
 import { isAdminResponse, requireAdmin } from '@/lib/adminAuth';
-import { drainEmailQueue, emailJobResponse, emailService, enqueueEmail, legacyBulkResponse } from '@/lib/emailQueue';
+import { drainEmailQueue, emailJobResponse, emailService, enqueueEmail, legacyBulkResponse, cancelPendingEmailJobs } from '@/lib/emailQueue';
 import { buildSignalEmail } from '@/lib/emailTemplates';
 import type { Signal } from '@/types';
 
@@ -41,8 +41,11 @@ export async function POST(request: Request) {
         if (isSignalEmailsPaused()) {
             return Response.json({ sent: 0, failed: 0, pending: 0, paused: true, message: 'Signal emails are paused (SIGNAL_EMAILS_PAUSED=true).' }, { status: 503 });
         }
-        return legacyBulkResponse(await sendBulk(valid.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey }));
+        return legacyBulkResponse(await sendBulk(valid.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey, fast: true }));
     }
+
+    // Stop any unfinished "coming soon" job so members never get a stale coming-soon alert after a signal is live.
+    await cancelPendingEmailJobs(service, 'coming_soon', 'Cancelled: signal already published');
 
     const queued = await enqueueEmail(service, {
         kind: 'signal',
@@ -58,7 +61,7 @@ export async function POST(request: Request) {
             if (isSignalEmailsPaused()) {
                 return Response.json({ sent: 0, failed: 0, pending: 0, paused: true, message: 'Signal emails are paused (SIGNAL_EMAILS_PAUSED=true).' }, { status: 503 });
             }
-            return legacyBulkResponse(await sendBulk(valid.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey }));
+            return legacyBulkResponse(await sendBulk(valid.map((r) => ({ email: String(r.email), name: r.name })), { subject, html, idempotencyKey, fast: true }));
         }
         if (queued.error === 'No valid email addresses') {
             return Response.json({ sent: 0, failed: 0, pending: 0, message: 'No active members with a valid email to notify.' }, { status: 400 });
@@ -66,6 +69,6 @@ export async function POST(request: Request) {
         return Response.json({ message: queued.error }, { status: 500 });
     }
 
-    const summary = await drainEmailQueue(service, { jobId: queued.jobId, budgetMs: 45_000 });
+    const summary = await drainEmailQueue(service, { jobId: queued.jobId, budgetMs: 50_000, batchSize: 100, batchDelayMs: 0 });
     return emailJobResponse(summary, queued.jobId);
 }

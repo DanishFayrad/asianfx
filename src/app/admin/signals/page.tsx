@@ -293,6 +293,12 @@ export default function AdminSignals() {
       };
 
       const created = await signalService.createSignal(payload);
+      // Clear any saved coming-soon retry key so the next coming-soon click starts a fresh alert.
+      try {
+        for (const k of Object.keys(sessionStorage)) {
+          if (k.startsWith("coming-soon:")) sessionStorage.removeItem(k);
+        }
+      } catch { /* ignore */ }
       if (created.email?.error)
         toast.error(`Signal sent, but email failed: ${created.email.error}`);
       else if (created.email?.paused)
