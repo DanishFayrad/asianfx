@@ -24,7 +24,7 @@ export const metadata = {
 
 import { QueryProvider } from "@/providers/QueryProvider";
 import { Toaster } from 'react-hot-toast';
-import AuthGuard from './AuthGuard';
+import GuardedContent from '@/components/GuardedContent';
 import BlockedScreen from "@/components/BlockedScreen";
 import ThemeToggle from "@/components/ThemeToggle";
 import RouteProgress from "@/components/RouteProgress";
@@ -50,9 +50,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         ) : (
           <>
             <QueryProvider>
-              <AuthGuard>
+              <GuardedContent>
                 {children}
-              </AuthGuard>
+              </GuardedContent>
               <RouteProgress />
               <ThemeToggle floating />
               <WhatsAppButton />

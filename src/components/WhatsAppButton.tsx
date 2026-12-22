@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { FaWhatsapp } from "react-icons/fa";
-import { useCurrentUser } from "@/hooks/useAuth";
+import { readCachedUser } from "@/lib/userCache";
 import "@/styles/whatsapp.css";
 
 // Admins never get the button (their dashboard is also /dashboard) — members and visitors see it everywhere.
@@ -11,12 +11,14 @@ const HIDDEN_ROUTES = ['/admin', '/bossjutt'];
 
 const WhatsAppButton = () => {
   const pathname = usePathname();
-  const { user } = useCurrentUser();
   // The server doesn't know who is signed in, so draw the button only in the browser —
   // otherwise an admin could still get it from the server-rendered page.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  if (!mounted || user?.is_admin) return null;
+  if (!mounted) return null;
+  // Read the cached profile directly (no Supabase needed just to hide the button for admins).
+  const user = readCachedUser();
+  if (user?.is_admin) return null;
   if (HIDDEN_ROUTES.some((p) => pathname === p || pathname?.startsWith(`${p}/`))) return null;
 
   const phoneNumber = "923325191625";

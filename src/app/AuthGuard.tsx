@@ -7,24 +7,10 @@ import { supabase } from '@/lib/supabaseClient';
 import { authKeys, useCurrentUser } from '@/hooks/useAuth';
 import { trackPresence } from '@/services/realtimeService';
 import { isSignalAdmin } from '@/lib/adminRole';
+import { ADMIN_ROUTES, SIGNAL_ADMIN_ROUTES, MEMBER_ROUTES, GUEST_ONLY_ROUTES, matches, homeFor, safeNext } from '@/lib/routes';
 
-// ---------------------------------------------------------------------
-// Route access rules — the single place that decides who may see what.
-// (Data itself is also protected by Supabase RLS, so this is about UX:
-//  nobody sees a page they can't use, and nobody gets stuck.)
-// ---------------------------------------------------------------------
-const ADMIN_ROUTES = ['/admin', '/transaction'];        // admins only
-const SIGNAL_ADMIN_ROUTES = ['/admin/signals'];         // limited admin: Broadcast Signal only
-const MEMBER_ROUTES = ['/dashboard', '/wallet'];         // any logged-in user (admins see their own view)
-const GUEST_ONLY_ROUTES = ['/login', '/register'];       // logged-in users are sent to their home
-
-const matches = (path: string | null, prefixes: string[]) => prefixes.some((p) => path === p || path?.startsWith(`${p}/`));
-
-// Super admins and members land on /dashboard; signal-only admins land on /admin/signals.
-export const homeFor = (user?: Profile | null) => (isSignalAdmin(user) ? '/admin/signals' : '/dashboard');
-
-// Only allow internal paths in ?next= (blocks open-redirects like //evil.com).
-const safeNext = (value: string | null) => (value && value.startsWith('/') && !value.startsWith('//') ? value : null);
+// Route rules live in @/lib/routes so light public pages can use them without Supabase.
+export { homeFor };
 
 /**
  * Decide what to do on `path` for `user`.

@@ -1,11 +1,12 @@
 import Link from 'next/link';
 import HomeNav from '@/components/home/HomeNav';
-import LivePerformance from '@/components/home/LivePerformance';
+import LazyLivePerformance from '@/components/home/LazyLivePerformance';
 import ContactForm from '@/components/home/ContactForm';
 import ReferralCapture from '@/components/home/ReferralCapture';
 import { SITE, PRICING } from '@/config/site';
 import styles from './home.module.css';
 import SignalNotification from '@/components/SignalNotification';
+import RecoveryRedirect from '@/components/RecoveryRedirect';
 
 export const metadata = {
     title: 'AsianFX Signals | Gold, Silver, Forex & Crypto Trading Signals',
@@ -82,6 +83,7 @@ export default function Home() {
 
     return (
         <div className={styles.page}>
+            <RecoveryRedirect />
             <ReferralCapture />
             <HomeNav />
 
@@ -219,7 +221,7 @@ export default function Home() {
                         <h2>Real results, straight from our signal desk</h2>
                         <p>These numbers are pulled live from our database — wins and losses included.</p>
                     </div>
-                    <LivePerformance />
+                    <LazyLivePerformance />
                 </div>
             </section>
 
