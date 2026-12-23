@@ -181,7 +181,8 @@ revoke execute on function public.can_receive_signals(uuid) from public, anon, a
 
 -- Who a BROADCAST signal goes to (chosen by the admin when sending):
 --   'all'           → every registered member
---   'deposited'     → active members (activated by an approved deposit) — the original rule
+--   'deposited'     → members who can pay for a signal: money in the wallet (e.g. the $5 free
+--                     credit) OR an approved deposit — not deposit-only anymore
 --   'not_deposited' → members with no approved deposit yet (they see it, and must deposit to unlock it)
 alter table public.signals add column if not exists audience text not null default 'deposited';
 
@@ -198,7 +199,8 @@ returns boolean language sql stable security definer set search_path = public as
         select not p.is_admin and case coalesce(p_audience, 'deposited')
             when 'all'           then true
             when 'not_deposited' then not public.has_deposit(p.id)
-            else public.has_deposit(p.id) -- 'deposited': has an approved deposit
+            -- 'deposited': approved deposit OR money in the wallet (can pay the $1 fee)
+            else (public.has_deposit(p.id) or coalesce(p.wallet_balance, 0) > 0)
         end
         from public.profiles p where p.id = p_user_id), false);
 $$;

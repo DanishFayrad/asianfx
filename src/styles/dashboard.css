@@ -306,6 +306,11 @@
   user-select: none;
 }
 
+/* Tap-to-close layer behind the mobile drawer (only shown on small screens) */
+.db-nav-backdrop {
+  display: none;
+}
+
 /* MAIN CONTAINER */
 .db-container {
   width: 100%;
@@ -672,69 +677,111 @@
 }
 
 @media (max-width: 768px) {
+  /* Fixed navbar height so the drawer's top: 64px lines up exactly with its bottom */
+  .db-navbar {
+    height: 64px;
+    padding: 0 1rem;
+  }
+
   .db-main-layout .hamburger {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--tw-05);
+    border: 1px solid var(--tw-10);
+    font-size: 1.3rem;
+    line-height: 1;
+  }
+
+  .db-nav-backdrop {
     display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.3s ease, visibility 0.3s ease;
+    z-index: 1000;
+  }
+
+  .db-nav-backdrop.show {
+    opacity: 1;
+    visibility: visible;
   }
 
   .db-nav-right {
     position: fixed;
     top: 64px;
-    right: -100%;
-    width: 280px;
+    right: 0;
+    width: min(320px, 86vw);
     height: calc(100vh - 64px);
     height: calc(100dvh - 64px);
-    background: var(--t-bg);
+    margin: 0;
     flex-direction: column;
-    padding: 2rem 2rem max(2rem, env(safe-area-inset-bottom));
-    gap: 1.5rem;
-    transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    align-items: stretch;
+    gap: 1.25rem;
+    padding: 1.25rem 1.25rem max(1.5rem, env(safe-area-inset-bottom));
+    background: var(--bg-card);
     border-left: 1px solid var(--border-color);
-    z-index: 1001;
-    box-shadow: -4px 4px 20px rgba(0,0,0,0.5);
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+    transform: translateX(100%);
+    transition: transform 0.32s cubic-bezier(0.4, 0, 0.2, 1);
     overflow-y: auto;
+    overscroll-behavior: contain;
+    z-index: 1001;
   }
 
   .db-nav-right.show {
-    right: 0;
+    transform: translateX(0);
   }
 
+  /* Theme switch + avatar sit on one row; the profile card spans the full width below */
   .db-nav-actions {
-      flex-direction: column;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       width: 100%;
-      gap: 2rem;
-  }
-  
-  .db-nav-icons {
-      width: 100%;
-      justify-content: center;
-      gap: 2rem;
-  }
-  
-  .db-main-layout .mobile-only-nav {
-      display: block;
-      width: 100%;
-      border-bottom: 1px solid var(--border-color);
-      padding-bottom: 1rem;
-      margin-bottom: 1rem;
-  }
-  
-  .db-main-layout .mobile-only-nav a {
-      font-size: 1.25rem;
-      display: block;
-      text-align: center;
-      padding: 0.5rem;
+      gap: 12px;
   }
 
   .db-nav-icons {
+      display: contents;
+  }
+
+  .db-main-layout .mobile-only-nav {
+      display: flex;
       flex-direction: column;
-      justify-content: flex-start;
-      gap: 12px;
+      gap: 0.35rem;
+      width: 100%;
+      margin: 0;
+      padding-bottom: 1.25rem;
+      border-bottom: 1px solid var(--border-color);
+  }
+
+  .db-main-layout .mobile-only-nav a {
+      display: block;
+      width: 100%;
+      font-size: 1rem;
+      font-weight: 600;
+      text-align: left;
+      padding: 0.85rem 1rem;
+      border-radius: 10px;
+      color: var(--text-muted);
+  }
+
+  .db-main-layout .mobile-only-nav a.active {
+      color: var(--t-gold);
+      background: rgba(var(--t-accent-rgb), 0.1);
   }
 
   /* Always show the profile card + Log Out under the avatar in the drawer. */
   .db-nav-right.show .profile-dropdown {
       display: block;
       position: static;
+      flex: 0 0 100%;
       width: 100%;
       right: auto;
       top: auto;
@@ -1661,7 +1708,7 @@
     }
 
     .db-navbar {
-        padding: 1rem;
+        padding: 0 1rem;
     }
 
     .db-logo span {

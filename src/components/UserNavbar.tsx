@@ -48,6 +48,19 @@ export default function UserNavbar({ active, user, onLogout }: UserNavbarProps) 
         };
     }, [isProfileOpen]);
 
+    // While the mobile drawer is open, stop the page behind it from scrolling.
+    useEffect(() => {
+        if (!isMenuOpen) return;
+        const mq = window.matchMedia('(max-width: 768px)');
+        const apply = () => { document.body.style.overflow = mq.matches ? 'hidden' : ''; };
+        apply();
+        mq.addEventListener('change', apply);
+        return () => {
+            mq.removeEventListener('change', apply);
+            document.body.style.overflow = '';
+        };
+    }, [isMenuOpen]);
+
     const toggleMenu = () => {
         setIsMenuOpen(!isMenuOpen);
         setIsProfileOpen(false);
@@ -65,6 +78,13 @@ export default function UserNavbar({ active, user, onLogout }: UserNavbarProps) 
     ));
 
     return (
+        <>
+        {/* Tapping outside the drawer closes it (small screens only) */}
+        <div
+            className={`db-nav-backdrop ${isMenuOpen ? 'show' : ''}`}
+            onClick={() => setIsMenuOpen(false)}
+            aria-hidden="true"
+        />
         <header className="db-navbar">
             <div className="db-nav-left">
                 <Link href="/" className="db-logo" title="Home">
@@ -136,5 +156,6 @@ export default function UserNavbar({ active, user, onLogout }: UserNavbarProps) 
                 </div>
             </div>
         </header>
+        </>
     );
 }

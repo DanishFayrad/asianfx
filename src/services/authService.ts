@@ -41,6 +41,16 @@ const login = async ({ email, password }: Credentials): Promise<LoginResult> => 
     return { access_token: session.access_token, user };
 };
 
+// Google sign-in: send the browser to Google, it comes back to /auth/callback.
+// The callback page picks up the session and sends the member to their home page.
+const loginWithGoogle = async (): Promise<void> => {
+    const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}/auth/callback` },
+    });
+    if (error) throw toError(error.message || 'Google sign-in failed');
+};
+
 // The admin signs in with a username (e.g. "asiansfx@admin786"), not a real email address.
 // Real emails always have a dot in the domain part; the admin username doesn't.
 export const isAdminUsername = (value = ''): boolean => {
@@ -138,6 +148,7 @@ const resetPassword = async ({ email, otp, newPassword }: { email: string; otp: 
 
 const authService = {
     login,
+    loginWithGoogle,
     adminLogin,
     register,
     logout,

@@ -262,6 +262,52 @@
 .auth-options a { color: var(--t-gold); font-weight: 600; text-decoration: none; }
 .auth-options a:hover { text-decoration: underline; }
 
+/* Login page: "or" divider and the Google sign-in button */
+.auth-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 22px 0;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--t-text-dim);
+}
+.auth-divider::before,
+.auth-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--tw-10);
+}
+
+.google-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: var(--t-field-2);
+    color: var(--t-text);
+    border: 1px solid var(--tw-10);
+    border-radius: 12px;
+    padding: 13px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.3s ease;
+}
+.google-btn:hover:not(:disabled) {
+    border-color: var(--t-accent);
+    background: var(--tw-08);
+    transform: translateY(-2px);
+}
+.google-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+    transform: none;
+}
+
 /* "Back to Home" pill on the login and signup cards */
 .auth-back {
     position: absolute;
